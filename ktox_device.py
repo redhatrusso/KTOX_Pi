@@ -5816,7 +5816,7 @@ class KTOxMenu:
                             mac = m.group(1)
                             rest = m.group(2).strip()
                             entry = devices.setdefault(mac, {"name": None, "rssi": None})
-                            rssi_m = re.match(r"RSSI:\s*(-?\d+)", rest)
+                            rssi_m = re.match(r"RSSI:\s*(?:0x[0-9a-fA-F]+ \()?(-?\d+)\)?", rest)
                             alias_m = re.match(r"Alias:\s*(.+)", rest)
                             if rssi_m:
                                 _rssi = int(rssi_m.group(1))
@@ -5846,7 +5846,7 @@ class KTOxMenu:
                             mac = m.group(1)
                             rest = m.group(2).strip()
                             entry = devices.setdefault(mac, {"name": None, "rssi": None})
-                            rssi_m = re.match(r"RSSI:\s*(-?\d+)", rest)
+                            rssi_m = re.match(r"RSSI:\s*(?:0x[0-9a-fA-F]+ \()?(-?\d+)\)?", rest)
                             alias_m = re.match(r"Alias:\s*(.+)", rest)
                             if rssi_m:
                                 _rssi = int(rssi_m.group(1))
