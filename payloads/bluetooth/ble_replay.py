@@ -74,7 +74,7 @@ signal.signal(signal.SIGTERM, cleanup)
 def draw_ui(status_msg=None, message_lines=None):
     img = Image.new("RGB", (WIDTH, HEIGHT), (10, 0, 0))
     d = ImageDraw.Draw(img)
-    d.text((5, 5), "BLE Replay Attack", font=FONT_TITLE, fill=(231, 76, 60))
+    d.text((5, 5), "BLE Replay (SIM)", font=FONT_TITLE, fill=(231, 76, 60))
     d.line([(0, 22), (128, 22)], fill=(231, 76, 60), width=1)
     
     if message_lines:
@@ -93,16 +93,16 @@ def draw_ui(status_msg=None, message_lines=None):
             d.text((5, y_pos), line, font=FONT, fill=(212, 172, 13))
             y_pos += 12
     
-    d.text((5, 110), "OK=Replay | KEY3=Exit", font=FONT, fill=(171, 178, 185))
+    d.text((5, 110), "OK=Simulate | KEY3=Exit", font=FONT, fill=(171, 178, 185))
     LCD.LCD_ShowImage(img, 0, 0)
 
 def run_attack():
-    draw_ui(message_lines=["Simulating replay...", "Sending packet..."])
+    draw_ui(message_lines=["SIMULATED only.", "Nothing is sent."])
     
     try:
         time.sleep(2) # Simulate packet sending time
         
-        draw_ui(message_lines=["Simulated packet sent.", "Check if action", "occurred on the", "target device."])
+        draw_ui(message_lines=["Simulation done.", "No packet was", "transmitted."])
         
     except Exception as e:
         draw_ui(message_lines=[f"Attack FAILED!", f"{str(e)[:20]}"])

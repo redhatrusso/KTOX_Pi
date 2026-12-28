@@ -267,7 +267,7 @@ def _proxy_loop():
 
     with lock:
         proxy_active = True
-        status_msg = "Proxy active"
+        status_msg = "Monitoring (poll)"
 
     # Set up advertising with target's name
     try:
@@ -353,7 +353,7 @@ def _stop_proxy():
     with lock:
         proxy_active = False
         target_connected = False
-        status_msg = "Proxy stopped"
+        status_msg = "Monitor stopped"
     time.sleep(0.5)
     _hci_reset()
 
@@ -397,7 +397,7 @@ def _draw_screen():
 
     # Header
     d.rectangle((0, 0, 127, 13), fill=(10, 0, 0))
-    d.text((2, 1), "BLE MITM", font=font, fill="#9C27B0")
+    d.text((2, 1), "BLE GATT MONITOR", font=font, fill="#9C27B0")
     if prx:
         d.ellipse((118, 3, 126, 11), fill=(30, 132, 73))
     elif scan_on:

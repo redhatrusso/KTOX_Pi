@@ -137,7 +137,7 @@ def _scan_loop():
                 dev = devices.get(addr, {"addr": addr, "name": "", "rssi": -100,
                                          "first_seen": now_str, "last_seen": now_str, "count": 0})
                 dev["last_seen"] = now_str
-                rm = re.match(r"RSSI: (-?\d+)", rest)
+                rm = re.match(r"RSSI: (?:0x[0-9a-fA-F]+ \()?(-?\d+)\)?", rest)
                 if rm:
                     v = int(rm.group(1))
                     if -120 <= v < 0:
