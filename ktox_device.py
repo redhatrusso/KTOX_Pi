@@ -21,6 +21,7 @@
 #   KEY2                 home
 #   KEY3                 stop attack / exit payload
 
+import shutil
 import os, sys, time, json, threading, subprocess, signal, socket, ipaddress, math
 import base64, hashlib, hmac, secrets
 from datetime import datetime
@@ -39,6 +40,14 @@ VERSION      = "1.7"
 
 sys.path.insert(0, KTOX_DIR)
 sys.path.insert(0, KTOX_DIR + "/ktox_pi")
+
+try:
+    from runtime_control import start_payload_monitor, stop_payload_monitor
+except Exception:
+    def start_payload_monitor(_path):
+        return {"required": False, "started": False, "iface": None}
+    def stop_payload_monitor(_session=None):
+        return {"stopped": False, "iface": None, "errors": []}
 
 # ── WebUI input bridge (independent of physical hardware) ──────────────────────
 
@@ -82,6 +91,35 @@ PINS = {
     "KEY3_PIN":      16,
 }
 
+def _rotate_button(btn: str, rotation: int) -> str:
+    """Map button input based on screen rotation (0, 90, 180, 270 degrees)."""
+    if rotation == 0 or not btn:
+        return btn
+
+    # Button rotation mappings
+    rotations = {
+        90: {
+            "KEY_UP_PIN": "KEY_LEFT_PIN",
+            "KEY_DOWN_PIN": "KEY_RIGHT_PIN",
+            "KEY_LEFT_PIN": "KEY_DOWN_PIN",
+            "KEY_RIGHT_PIN": "KEY_UP_PIN",
+        },
+        180: {
+            "KEY_UP_PIN": "KEY_DOWN_PIN",
+            "KEY_DOWN_PIN": "KEY_UP_PIN",
+            "KEY_LEFT_PIN": "KEY_RIGHT_PIN",
+            "KEY_RIGHT_PIN": "KEY_LEFT_PIN",
+        },
+        270: {
+            "KEY_UP_PIN": "KEY_RIGHT_PIN",
+            "KEY_DOWN_PIN": "KEY_LEFT_PIN",
+            "KEY_LEFT_PIN": "KEY_UP_PIN",
+            "KEY_RIGHT_PIN": "KEY_DOWN_PIN",
+        },
+    }
+
+    return rotations.get(rotation, {}).get(btn, btn)
+
 # ── Threading primitives ───────────────────────────────────────────────────────
 
 draw_lock   = threading.Lock()      # protect every draw call
@@ -110,6 +148,10 @@ _temp_c      = 0.0
 
 PAYLOAD_STATE_PATH   = "/dev/shm/ktox_payload_state.json"
 PAYLOAD_REQUEST_PATH = "/dev/shm/rj_payload_request.json"   # WebUI uses rj_ prefix
+PAYLOAD_REQUEST_PATHS = (PAYLOAD_REQUEST_PATH, "/dev/shm/ktox_payload_request.json")
+GAMECENTER_REQUEST_PATH = "/dev/shm/ktox_gamecenter_state.json"
+GAMES_EMULATORS_PATH = "/root/KTOx/games/emulators.json"
+GAMES_ROMS_DIR = "/root/KTOx/games/roms"
 
 # ── Global LCD / image / draw (KTOx pattern — must be globals) ───────────
 
@@ -691,6 +733,7 @@ def _hw_init():
     if HAS_HW and logo.exists():
         try:
             img = Image.open(logo)
+            img = img.resize((128, 128), Image.Resampling.LANCZOS)
             LCD.LCD_ShowImage(img, 0, 0)
             time.sleep(0.8)
         except Exception:
@@ -765,13 +808,14 @@ def _display_loop():
     last_save = 0.0
 
     while not _stop_evt.is_set():
-        if not screen_lock.is_set() and HAS_HW and LCD and image:
+        if not screen_lock.is_set() and image:
             mirror = None
             with draw_lock:
-                try:
-                    LCD.LCD_ShowImage(image, 0, 0)
-                except Exception:
-                    pass
+                if HAS_HW and LCD:
+                    try:
+                        LCD.LCD_ShowImage(image, 0, 0)
+                    except Exception:
+                        pass
                 if _FRAME_ENABLED:
                     now = time.monotonic()
                     if now - last_save >= _FRAME_INTERVAL:
@@ -801,6 +845,13 @@ def getButton(timeout=120):
     """
     global _last_button, _last_button_time, _button_down_since
     start = time.time()
+
+    # Get current screen rotation for button mapping
+    try:
+        config_data = json.loads(Path(default.config_file).read_text())
+        screen_rotation = config_data.get("UI", {}).get("ROTATION", 0)
+    except Exception:
+        screen_rotation = 0
 
     while True:
         # Hard timeout — prevents infinite freeze
@@ -834,7 +885,7 @@ def getButton(timeout=120):
                         continue
                     _mark_user_activity()
                     _last_button = None
-                    return v
+                    return _rotate_button(v, screen_rotation)
             except Exception:
                 pass
 
@@ -845,7 +896,7 @@ def getButton(timeout=120):
                 if k:
                     _mark_user_activity()
                     _last_button = None
-                    return k
+                    return _rotate_button(k, screen_rotation)
             except Exception:
                 pass
 
@@ -892,7 +943,7 @@ def getButton(timeout=120):
             _last_button_time  = now
             _button_down_since = now
             _mark_user_activity()
-            return pressed
+            return _rotate_button(pressed, screen_rotation)
 
         if (now - _last_button_time) < _debounce_s:
             time.sleep(0.01)
@@ -900,7 +951,7 @@ def getButton(timeout=120):
         if ((now - _button_down_since) >= _repeat_delay
                 and (now - _last_button_time) >= _repeat_interval):
             _last_button_time = now
-            return pressed
+            return _rotate_button(pressed, screen_rotation)
         time.sleep(0.01)
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -2114,17 +2165,80 @@ def _write_payload_state(running: bool, path=None):
 
 
 def _check_payload_request():
+    for request_path in PAYLOAD_REQUEST_PATHS:
+        try:
+            with open(request_path) as f:
+                data = json.load(f)
+            if data.get("action") == "start" and data.get("path"):
+                for stale_path in PAYLOAD_REQUEST_PATHS:
+                    try:
+                        os.remove(stale_path)
+                    except OSError:
+                        pass
+                return str(data["path"])
+        except (FileNotFoundError, OSError):
+            pass
+        except Exception:
+            pass
+    return None
+
+
+def _check_gamecenter_request():
     try:
-        with open(PAYLOAD_REQUEST_PATH) as f:
+        with open(GAMECENTER_REQUEST_PATH) as f:
             data = json.load(f)
-        os.remove(PAYLOAD_REQUEST_PATH)
-        if data.get("action") == "start" and data.get("path"):
-            return str(data["path"])
+        os.remove(GAMECENTER_REQUEST_PATH)
+        emulator = str(data.get("emulator", "")).strip()
+        rom_rel = str(data.get("rom", "")).strip()
+        if emulator and rom_rel:
+            return emulator, rom_rel
     except (FileNotFoundError, OSError):
         pass
     except Exception:
         pass
     return None
+
+
+def _launch_gamecenter_emulator(emulator: str, rom_rel: str):
+    rom_path = os.path.realpath(os.path.join(GAMES_ROMS_DIR, rom_rel))
+    rom_root = os.path.realpath(GAMES_ROMS_DIR)
+    if not rom_path.startswith(rom_root + os.sep) or not os.path.isfile(rom_path):
+        Dialog_info("ROM not found.", wait=True)
+        return
+
+    launch_cmd = None
+    try:
+        with open(GAMES_EMULATORS_PATH, "r", encoding="utf-8") as f:
+            entries = json.load(f)
+        for entry in entries if isinstance(entries, list) else []:
+            if str(entry.get("id", "")).strip() == emulator:
+                cmd = str(entry.get("cmd", "")).strip()
+                args = entry.get("args", [])
+                if cmd:
+                    launch_cmd = [cmd]
+                    if isinstance(args, list):
+                        launch_cmd.extend([str(x) for x in args if str(x).strip()])
+                break
+    except Exception:
+        pass
+
+    if not launch_cmd:
+        fallback = {
+            "retroarch": ["retroarch", "-f", "-L", "auto"],
+            "dosbox": ["dosbox"],
+            "mednafen": ["mednafen"],
+            "mame": ["mame"],
+        }
+        launch_cmd = fallback.get(emulator)
+
+    if not launch_cmd:
+        Dialog_info("Emulator config\nmissing.", wait=True)
+        return
+
+    if launch_cmd and launch_cmd[-1] == "auto":
+        launch_cmd = launch_cmd[:-1]
+    launch_cmd.append(rom_path)
+    subprocess.run(launch_cmd, cwd=INSTALL_PATH, check=False)
 
 
 def exec_payload(filename, *args):
@@ -2164,6 +2278,7 @@ def exec_payload(filename, *args):
 
     os.makedirs(LOOT_DIR, exist_ok=True)
     log_fh = open(default.payload_log, "ab", buffering=0)
+    monitor_session = start_payload_monitor(full)
 
     try:
         result = subprocess.run(
@@ -2178,6 +2293,7 @@ def exec_payload(filename, *args):
     except Exception as exc:
         print(f"[PAYLOAD] ERROR: {exc!r}")
     finally:
+        stop_payload_monitor(monitor_session)
         log_fh.close()
 
     # ── Restore hardware ────────────────────────────────────────────────────
@@ -3252,6 +3368,34 @@ _STEALTH_THEMES = [
 _stealth_theme_idx = 0
 
 
+def _load_stealth_theme_idx() -> int:
+    try:
+        data = json.loads(Path(default.config_file).read_text())
+        raw = data.get("LOCK", {}).get("stealth_theme", 0)
+        return max(0, int(raw)) % len(_STEALTH_THEMES)
+    except Exception:
+        return 0
+
+
+def _save_stealth_theme_idx(idx: int):
+    try:
+        path = default.config_file
+        try:
+            data = json.loads(Path(path).read_text())
+        except Exception:
+            data = {}
+        data.setdefault("LOCK", {})["stealth_theme"] = max(0, int(idx)) % len(_STEALTH_THEMES)
+        tmp = path + ".tmp"
+        Path(tmp).write_text(json.dumps(data, indent=4, sort_keys=True))
+        os.replace(tmp, path)
+        try:
+            os.chmod(path, 0o600)
+        except Exception:
+            pass
+    except Exception as e:
+        print(f"[LOCK] save stealth theme error: {e}")
+
+
 def _draw_stealth_theme(ts):
     """Call the active stealth theme renderer."""
     global _stealth_theme_idx
@@ -3283,7 +3427,7 @@ def enter_stealth():
         pass
 
     global _stealth_theme_idx
-    _stealth_theme_idx = 0          # always start on clock theme
+    _stealth_theme_idx = _load_stealth_theme_idx()
     _sysmon_start = [None]          # reset sysmon uptime counter each entry
     key2_held_since = None          # for 5-second theme-switch hold
     THEME_HOLD_SEC  = 5.0
@@ -3320,6 +3464,7 @@ def enter_stealth():
                         elif time.time() - key2_held_since >= THEME_HOLD_SEC:
                             _stealth_theme_idx = (
                                 _stealth_theme_idx + 1) % len(_STEALTH_THEMES)
+                            _save_stealth_theme_idx(_stealth_theme_idx)
                             key2_held_since = None   # require re-hold for next
                             # Brief flash to confirm theme change
                             with draw_lock:
@@ -4234,6 +4379,7 @@ PAYLOAD_CATEGORIES = [
     ("social",        "Social Eng"),
     ("exfil",         "Exfiltrate"),
     ("remote",        "Remote"),
+    ("servers",       "Servers"),
     ("evil",          "Evil Portal"),
     ("media",         "Media"),
     ("testing",       "Testing"),
@@ -4275,6 +4421,7 @@ _FA_ICONS: dict = {
     "Social Eng":       "\uf007",   # fa-user
     "Exfiltrate":       "\uf019",   # fa-download
     "Remote":           "\uf233",   # fa-server
+    "Servers":          "\uf0ac",   # fa-globe
     "Evil Portal":      "\uf0ac",   # fa-globe
     "Media":            "\uf03e",   # fa-image
     "Testing":          "\uf0c3",   # fa-flask
@@ -4341,6 +4488,7 @@ _FA_ICONS: dict = {
     "Baseline Export":  "\uf019",   # fa-download
     # ── System submenu ────────────────────────────────────────────────────
     "WebUI Status":     "\uf0e0",   # fa-envelope
+    "Pentest WebUI":    "\uf0ac",   # fa-globe
     "Refresh State":    "\uf021",   # fa-sync
     "System Info":      "\uf129",
     "Network Mgr":      "\uf6ff",   # fa-network-wired
@@ -4400,7 +4548,7 @@ def _list_payloads(category):
     if not cat_dir.exists(): return []
     result = []
     for f in sorted(cat_dir.glob("*.py")):
-        if f.name.startswith("_"): continue
+        if f.name.startswith("_") or f.stem.endswith("_integrated"): continue
         name = f.stem.replace("_"," ").title()
         try:
             for line in f.read_text(errors="ignore").splitlines()[:10]:
@@ -4525,6 +4673,7 @@ class KTOxMenu:
         # ── SYSTEM ────────────────────────────────────────────────────────────
         "sys": (
             (" WebUI Status",    self._webui_status),
+            (" Pentest WebUI",   partial(exec_payload,"servers/pentest_webui")),
             (" Refresh State",   self._refresh),
             (" System Info",     self._sysinfo),
             (" Network Mgr",     self._network_manager),
@@ -4953,26 +5102,78 @@ class KTOxMenu:
     # ── Loki Engine ───────────────────────────────────────────────────────────
 
     def _loki_engine(self):
-        """Launch Loki autonomous security engine."""
-        Dialog_info("Launching\nLoki...", wait=False, timeout=1)
-        import subprocess
-        import sys
+        """Loki reconnaissance engine control menu."""
+        while True:
+            # Check if Loki is running
+            loki_pid_file = Path(default.config_file).parent / "loot" / "loki.pid"
+            is_running = False
+            try:
+                if loki_pid_file.exists():
+                    with open(loki_pid_file, 'r') as f:
+                        pid = int(f.read().strip())
+                    os.kill(pid, 0)
+                    is_running = True
+            except (ValueError, ProcessLookupError, FileNotFoundError):
+                is_running = False
 
+            status = "✓ Running" if is_running else "Stopped"
+            choice = GetMenuString([
+                f" Status: {status}",
+                " Start Server",
+                " Stop Server",
+                " Back",
+            ], title="Loki Engine")
+
+            if not choice:
+                return
+            s = choice.strip()
+
+            if "Start Server" in s:
+                self._run_loki_command("start")
+            elif "Stop Server" in s:
+                self._run_loki_command("stop")
+            elif "Back" in s:
+                return
+
+    def _run_loki_command(self, command):
+        """Execute Loki manager command."""
         loki_script = os.path.join(
             os.path.dirname(__file__),
-            "payloads", "offensive", "loki_engine.py"
+            "payloads", "servers", "loki_manager.py"
         )
 
         if not os.path.exists(loki_script):
-            Dialog_info("Loki script\nnot found", wait=True)
+            Dialog_info("Loki manager\nnot found", wait=True)
             return
 
         try:
-            # Launch in new terminal/process
-            subprocess.Popen([sys.executable, loki_script])
-            Dialog_info("Loki launcher\nstarted", wait=False, timeout=2)
+            Dialog_info(f"{command.title()}ing\nLoki...", wait=False, timeout=1)
+            result = subprocess.run(
+                [sys.executable, loki_script, command],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                cwd=os.path.dirname(__file__)
+            )
+
+            if result.returncode == 0:
+                if command == "start":
+                    Dialog_info("Loki server\nstarted!", wait=False, timeout=2)
+                elif command == "stop":
+                    Dialog_info("Loki server\nstopped", wait=False, timeout=2)
+            else:
+                # Show more error details
+                error_lines = []
+                if result.stderr:
+                    error_lines.extend(result.stderr.split('\n'))
+                if result.stdout:
+                    error_lines.extend(result.stdout.split('\n'))
+                error_msg = '\n'.join([l for l in error_lines if l.strip()])[:100]
+                Dialog_info(f"Error:\n{error_msg or 'Unknown'}", wait=True)
+        except subprocess.TimeoutExpired:
+            Dialog_info("Operation\ntimed out", wait=True)
         except Exception as e:
-            Dialog_info(f"Error:\n{str(e)[:30]}", wait=True)
+            Dialog_info(f"Error:\n{str(e)[:60]}", wait=True)
 
     # ── WiFi actions ──────────────────────────────────────────────────────────
 
@@ -5219,6 +5420,10 @@ class KTOxMenu:
             if req:
                 exec_payload(req)
                 continue
+            game_req = _check_gamecenter_request()
+            if game_req:
+                _launch_gamecenter_emulator(game_req[0], game_req[1])
+                continue
             self.navigate("home")
 
     # ── System actions ─────────────────────────────────────────────────────────
@@ -5308,7 +5513,33 @@ class KTOxMenu:
             f" {'*' if use else ' '} {ssid[:12]:12} {sig:>3}% {sec[:6]}"
             for use, ssid, sig, sec in rows
         ]
-        GetMenuString(labels, title="WiFi Scan")
+        sel = GetMenuString(labels, duplicates=True, title="WiFi Scan")
+        if not sel:
+            return
+        idx, _ = sel
+        _, ssid, _, security = rows[idx]
+
+        # Prompt for password if network has security
+        password = None
+        if security and security.lower() != "open":
+            pwd_input = self._get_text_input(f"Password for\n{ssid[:16]}", max_len=64)
+            if not pwd_input:
+                return
+            password = pwd_input
+
+        # Connect to the network and save profile
+        Dialog_info(f"Connecting to\n{ssid[:20]}...", wait=False, timeout=1)
+        if password:
+            rc, out = self._nmcli("dev", "wifi", "connect", ssid, "password", password,
+                                 "ifname", iface, "name", ssid, timeout=20)
+        else:
+            rc, out = self._nmcli("dev", "wifi", "connect", ssid, "ifname", iface,
+                                 "name", ssid, timeout=20)
+
+        if rc == 0:
+            Dialog_info(f"Connected to\n{ssid[:20]}", wait=False, timeout=2)
+        else:
+            Dialog_info(f"Failed to\nconnect:\n{out[:40]}", wait=True)
 
     def _network_saved_profiles_menu(self):
         if not self._nmcli_available():
@@ -5332,10 +5563,17 @@ class KTOxMenu:
         idx, _ = sel
         name, _typ = profiles[idx]
         while True:
+            # Get autoconnect status
+            rc, auto_out = self._nmcli("connection", "show", name, timeout=10)
+            autoconnect = "yes" in auto_out.lower() and "autoconnect yes" in auto_out.lower()
+            auto_mark = "✔" if autoconnect else " "
+
             pick = GetMenuString([
                 f" {name[:20]}",
                 " Connect",
                 " Disconnect",
+                f" {auto_mark} Autoconnect",
+                " View Details",
                 " Forget Profile",
                 " Back",
             ], title="Profile")
@@ -5344,14 +5582,27 @@ class KTOxMenu:
             s = pick.strip()
             if s == "Connect":
                 self._nmcli("connection", "up", name, timeout=20)
-                Dialog_info(f"Connect req:\n{name[:20]}", wait=False, timeout=1)
+                Dialog_info(f"Connecting:\n{name[:20]}", wait=False, timeout=2)
             elif s == "Disconnect":
                 self._nmcli("connection", "down", name, timeout=20)
-                Dialog_info(f"Disconnect:\n{name[:20]}", wait=False, timeout=1)
+                Dialog_info(f"Disconnected:\n{name[:20]}", wait=False, timeout=1)
+            elif "Autoconnect" in s:
+                new_state = "no" if autoconnect else "yes"
+                self._nmcli("connection", "modify", name, f"connection.autoconnect", new_state, timeout=10)
+                Dialog_info(f"Autoconnect\n{new_state.upper()}", wait=False, timeout=1)
+            elif s == "View Details":
+                rc, details = self._nmcli("connection", "show", name, timeout=10)
+                lines = []
+                for ln in details.splitlines()[:10]:
+                    if ":" in ln:
+                        lines.append(f" {ln[:20]}")
+                if lines:
+                    GetMenuString(lines, title="Details")
             elif s == "Forget Profile":
-                self._nmcli("connection", "delete", name, timeout=20)
-                Dialog_info(f"Deleted:\n{name[:20]}", wait=False, timeout=1)
-                return
+                if YNDialog("Delete Profile", y="Yes", n="No", b=f"Delete\n{name[:16]}?"):
+                    self._nmcli("connection", "delete", name, timeout=20)
+                    Dialog_info(f"Deleted:\n{name[:20]}", wait=False, timeout=1)
+                    return
             elif s == "Back":
                 return
 
@@ -5375,6 +5626,55 @@ class KTOxMenu:
             lines += [f" {ln[:22]}" for ln in ip_br.splitlines()[:6]]
         GetMenuString(lines, title="Net Status")
 
+    def _network_quick_connect(self):
+        """Quick connect to strongest available saved WiFi network."""
+        if not self._nmcli_available():
+            Dialog_info("nmcli missing.\nInstall Network\nManager.", wait=True)
+            return
+
+        iface = ktox_state.get("wifi_iface", "wlan0")
+        Dialog_info(f"Scanning for\nsaved networks...", wait=False, timeout=1)
+
+        # Get list of saved profiles
+        rc, out = self._nmcli("-t", "--escape", "no", "-f", "NAME,TYPE",
+                             "connection", "show", timeout=10)
+        saved_networks = []
+        for ln in out.splitlines():
+            if ":" not in ln:
+                continue
+            name, typ = ln.split(":", 1)
+            if "802-11-wireless" in typ or "wifi" in typ.lower():
+                saved_networks.append(name)
+
+        if not saved_networks:
+            Dialog_info("No saved\nnetworks.", wait=True)
+            return
+
+        # Scan for available networks
+        rc, out = self._nmcli("-t", "--escape", "no", "-f", "SSID,SIGNAL",
+                             "dev", "wifi", "list", "ifname", iface, timeout=15)
+
+        # Find strongest saved network in range
+        best_network = None
+        best_signal = -999
+        for ln in out.splitlines():
+            parts = ln.split(":", 1)
+            if len(parts) < 2:
+                continue
+            ssid = parts[0].strip()
+            signal = int(parts[1].strip() or 0)
+            if ssid in saved_networks and signal > best_signal:
+                best_network = ssid
+                best_signal = signal
+
+        if not best_network:
+            Dialog_info("No saved networks\nin range.", wait=True)
+            return
+
+        Dialog_info(f"Connecting to\n{best_network[:20]}...", wait=False, timeout=1)
+        self._nmcli("connection", "up", best_network, timeout=20)
+        Dialog_info(f"Connected to\n{best_network[:20]}", wait=False, timeout=2)
+
     def _network_manager(self):
         while True:
             choice = GetMenuString([
@@ -5382,6 +5682,7 @@ class KTOxMenu:
                 " Interfaces",
                 " WiFi Scan",
                 " Saved Profiles",
+                " Quick Connect",
                 " Refresh State",
                 " Back",
             ], title="Network Mgr")
@@ -5396,6 +5697,8 @@ class KTOxMenu:
                 self._network_wifi_scan_menu()
             elif s == "Saved Profiles":
                 self._network_saved_profiles_menu()
+            elif s == "Quick Connect":
+                self._network_quick_connect()
             elif s == "Refresh State":
                 self._refresh()
             elif s == "Back":
@@ -5417,12 +5720,52 @@ class KTOxMenu:
         return rc, (out or "").strip()
 
     def _bt_prepare_controller(self):
+        # KTOX BT FIX: persistent pairing agent
+        # A pairing agent must stay alive for the whole pairing exchange.
+        # The old code ran `bluetoothctl agent on` and
+        # `bluetoothctl default-agent` as one-shot processes; each exited
+        # immediately and unregistered the agent, so passkey requests had
+        # nowhere to land. Keep a background NoInputNoOutput agent instead
+        # (Just Works pairing; the phone still confirms on its side).
         _run(["rfkill", "unblock", "bluetooth"], timeout=4)
         _run(["systemctl", "start", "bluetooth"], timeout=6)
         self._btctl("power", "on", timeout=8)
-        self._btctl("agent", "on", timeout=8)
-        self._btctl("default-agent", timeout=8)
+
+        agent_proc = getattr(self, "_bt_agent_proc", None)
+        if agent_proc is None or agent_proc.poll() is not None:
+            # Reuse an agent someone already started by hand, if present.
+            rc, _ = _run(["pgrep", "-x", "bt-agent"], timeout=4)
+            if rc != 0:
+                try:
+                    if shutil.which("bt-agent"):
+                        self._bt_agent_proc = subprocess.Popen(
+                            ["bt-agent", "-c", "NoInputNoOutput"],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            start_new_session=True,
+                        )
+                    else:
+                        # Fallback when bluez-tools is not installed: keep an
+                        # interactive bluetoothctl alive on a pipe so its
+                        # agent stays registered.
+                        self._bt_agent_proc = subprocess.Popen(
+                            ["bash", "-c",
+                             "sleep 3600 | bluetoothctl --agent NoInputNoOutput"],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            start_new_session=True,
+                        )
+                except Exception as e:
+                    print(f"BT agent start failed: {e}")
+
         self._btctl("pairable", "on", timeout=8)
+
+    def _bt_info_flags(self, mac: str):
+        """Return (paired, connected, raw_info) from bluetoothctl info."""
+        _, info = self._btctl("info", mac, timeout=10)
+        paired = "Paired: yes" in info
+        connected = "Connected: yes" in info
+        return paired, connected, info
 
     def _bt_is_audio_device(self, mac: str) -> bool:
         _, info = self._btctl("info", mac, timeout=10)
@@ -5471,8 +5814,22 @@ class KTOxMenu:
                         m = re.search(r"Device ([0-9A-F:]{17}) (.+)", line)
                         if m:
                             mac = m.group(1)
-                            name = m.group(2).strip()
-                            devices[mac] = name
+                            rest = m.group(2).strip()
+                            entry = devices.setdefault(mac, {"name": None, "rssi": None})
+                            rssi_m = re.match(r"RSSI:\s*(-?\d+)", rest)
+                            alias_m = re.match(r"Alias:\s*(.+)", rest)
+                            if rssi_m:
+                                _rssi = int(rssi_m.group(1))
+                                entry["rssi"] = _rssi if _rssi != 0 else None
+                            elif rest == "RSSI is nil" or rest.endswith(" is nil"):
+                                entry["rssi"] = None
+                            elif alias_m:
+                                if not entry.get("name"):
+                                    entry["name"] = alias_m.group(1).strip()
+                            elif re.match(r"^[A-Za-z][A-Za-z0-9]*:", rest):
+                                pass  # BlueZ property line, not a name
+                            else:
+                                entry["name"] = rest
             finally:
                 # Stop scan and drain remaining output
                 proc.stdin.write("scan off\n")
@@ -5487,13 +5844,35 @@ class KTOxMenu:
                         m = re.search(r"Device ([0-9A-F:]{17}) (.+)", line)
                         if m:
                             mac = m.group(1)
-                            name = m.group(2).strip()
-                            devices[mac] = name
+                            rest = m.group(2).strip()
+                            entry = devices.setdefault(mac, {"name": None, "rssi": None})
+                            rssi_m = re.match(r"RSSI:\s*(-?\d+)", rest)
+                            alias_m = re.match(r"Alias:\s*(.+)", rest)
+                            if rssi_m:
+                                _rssi = int(rssi_m.group(1))
+                                entry["rssi"] = _rssi if _rssi != 0 else None
+                            elif rest == "RSSI is nil" or rest.endswith(" is nil"):
+                                entry["rssi"] = None
+                            elif alias_m:
+                                if not entry.get("name"):
+                                    entry["name"] = alias_m.group(1).strip()
+                            elif re.match(r"^[A-Za-z][A-Za-z0-9]*:", rest):
+                                pass  # BlueZ property line, not a name
+                            else:
+                                entry["name"] = rest
 
                 proc.terminate()
 
-            # Convert to list of (MAC, name) tuples, sorted by name
-            result = [(mac, devices[mac]) for mac in sorted(devices.keys(), key=lambda m: devices[m].lower())]
+            # Convert to list of (MAC, name) tuples, sorted by name.
+            # Append RSSI when BlueZ reported it; fall back to the MAC
+            # suffix for unnamed devices instead of a property string.
+            def _bt_label(mac):
+                entry = devices[mac]
+                name = entry.get("name") or f"Unknown {mac[-5:]}"
+                if entry.get("rssi") is not None:
+                    name = f"{name} ({entry['rssi']}dBm)"
+                return name
+            result = [(mac, _bt_label(mac)) for mac in sorted(devices.keys(), key=lambda m: _bt_label(m).lower())]
 
             # Filter audio devices if requested
             if audio_only and result:
@@ -5529,14 +5908,33 @@ class KTOxMenu:
                 return
             picked = choice.strip()
             if picked == "Pair + Trust + Connect":
-                self._btctl("pair", mac, timeout=30)
-                self._btctl("trust", mac, timeout=10)
-                self._btctl("connect", mac, timeout=20)
-                Dialog_info(f"Pair/connect\nsent:\n{name[:18]}", wait=False, timeout=1)
+                self._bt_prepare_controller()
+                Dialog_info(f"Pairing...\n{name[:18]}\nConfirm on device", wait=False, timeout=1)
+                _, pair_out = self._btctl("pair", mac, timeout=45)
+                paired, connected, _ = self._bt_info_flags(mac)
+                if paired:
+                    self._btctl("trust", mac, timeout=10)
+                    if not connected:
+                        self._btctl("connect", mac, timeout=25)
+                        paired, connected, _ = self._bt_info_flags(mac)
+                if paired and connected:
+                    Dialog_info(f"Paired + connected:\n{name[:18]}", wait=True)
+                elif paired:
+                    Dialog_info(f"Paired, not connected:\n{name[:18]}\nTry Connect", wait=True)
+                else:
+                    detail = (pair_out.splitlines() or ["Pairing failed"])[-1][:22]
+                    Dialog_info(f"Pair FAILED:\n{name[:18]}\n{detail}", wait=True)
             elif picked == "Connect":
-                self._btctl("trust", mac, timeout=10)
-                self._btctl("connect", mac, timeout=20)
-                Dialog_info(f"Connect sent:\n{name[:18]}", wait=False, timeout=1)
+                paired, connected, _ = self._bt_info_flags(mac)
+                if paired:
+                    self._btctl("trust", mac, timeout=10)
+                _, conn_out = self._btctl("connect", mac, timeout=25)
+                paired, connected, _ = self._bt_info_flags(mac)
+                if connected:
+                    Dialog_info(f"Connected:\n{name[:18]}", wait=True)
+                else:
+                    detail = (conn_out.splitlines() or ["Connect failed"])[-1][:22]
+                    Dialog_info(f"Connect FAILED:\n{name[:18]}\n{detail}", wait=True)
             elif picked == "Trust Device":
                 self._btctl("trust", mac, timeout=10)
                 Dialog_info(f"Trusted:\n{name[:18]}", wait=False, timeout=1)
@@ -5596,7 +5994,7 @@ class KTOxMenu:
                 mac, name = devices[idx]
                 self._bt_device_action_menu(mac, name)
             elif picked == "Paired Devices":
-                _, out = self._btctl("paired-devices", timeout=8)
+                _, out = self._btctl("devices", "Paired", timeout=8)
                 paired = self._bt_parse_devices(out)
                 if not paired:
                     Dialog_info("No paired BT\ndevices.", wait=True)
@@ -5627,7 +6025,8 @@ class KTOxMenu:
                 Dialog_info("Bluetooth set:\nDiscoverable\nPairable", wait=False, timeout=1)
             elif picked == "Discoverable Off":
                 self._btctl("discoverable", "off", timeout=8)
-                Dialog_info("Bluetooth:\nDiscoverable OFF", wait=False, timeout=1)
+                self._btctl("pairable", "off", timeout=8)
+                Dialog_info("Bluetooth:\nDiscoverable OFF\nPairable OFF", wait=False, timeout=1)
             elif picked == "Reset BT Stack":
                 _run(["systemctl", "restart", "bluetooth"], timeout=10)
                 self._bt_prepare_controller()
@@ -5660,6 +6059,7 @@ class KTOxMenu:
                 " Save as User Theme",
                 " View Mode",
                 " Wallpaper",
+                " Screen Rotation",
                 " Return to Default",
             ]
             choice = GetMenuString(menu, title="UI Theme")
@@ -5678,6 +6078,8 @@ class KTOxMenu:
                 self._view_mode_menu()
             elif s == "Wallpaper":
                 self._wallpaper_menu()
+            elif s == "Screen Rotation":
+                self._screen_rotation_menu()
             elif s == "Return to Default":
                 if YNDialog("RESET THEME", y="Yes", n="No",
                            b="Reset to\nKTOx_Pi\nClassic?"):
@@ -5798,6 +6200,51 @@ class KTOxMenu:
             Path(config_path).write_text(json.dumps(data, indent=2))
         except Exception as e:
             print(f"[UI] save wallpaper failed: {e}")
+
+    def _screen_rotation_menu(self):
+        """Select screen rotation for LCD display."""
+        try:
+            config_path = default.config_file
+            try:
+                config_data = json.loads(Path(config_path).read_text())
+            except Exception:
+                config_data = {}
+            current_rotation = config_data.get("UI", {}).get("ROTATION", 0)
+        except Exception:
+            current_rotation = 0
+
+        rotations = [0, 90, 180, 270]
+        menu_items = []
+        for rot in rotations:
+            mark = "✔" if rot == current_rotation else " "
+            menu_items.append(f" {mark} {rot}°")
+
+        sel = GetMenuString(menu_items, duplicates=True, title="Screen Rotation")
+        if not sel:
+            return
+
+        idx, _ = sel
+        if idx < len(rotations):
+            selected_rotation = rotations[idx]
+            self._save_rotation(selected_rotation)
+            Dialog_info(f"Rotation set\nto {selected_rotation}°", wait=False, timeout=1)
+
+    def _save_rotation(self, degrees: int):
+        """Persist screen rotation to config file."""
+        try:
+            config_path = default.config_file
+            try:
+                data = json.loads(Path(config_path).read_text())
+            except Exception:
+                data = {}
+            if degrees in (0, 90, 180, 270):
+                data.setdefault("UI", {})["ROTATION"] = degrees
+                Path(config_path).write_text(json.dumps(data, indent=2))
+                import LCD_1in44
+                if hasattr(LCD_1in44, 'set_screen_rotation'):
+                    LCD_1in44.set_screen_rotation(degrees)
+        except Exception as e:
+            print(f"[UI] save rotation failed: {e}")
 
     def _pick_color(self, initial: str, title: str):
         """Interactive RGB color picker. Returns hex string or None."""
