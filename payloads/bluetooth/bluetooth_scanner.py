@@ -97,9 +97,7 @@ def cleanup(*_):
         running = False
         print("Cleaning up Bluetooth devices...", file=sys.stderr)
         draw_message(["Cleaning up Bluetooth..."])
-        run_bt_command(["bluetoothctl", "power", "off"], "Failed to power off Bluetooth", display_error=False)
         run_bt_command(["bluetoothctl", "scan", "off"], "Failed to stop Bluetooth scan", display_error=False)
-        run_bt_command(["pkill", "-f", "bluetoothctl"], "Failed to kill bluetoothctl processes", display_error=False)
         print("Bluetooth cleanup complete.", file=sys.stderr)
 
 signal.signal(signal.SIGINT, cleanup)
@@ -179,7 +177,11 @@ def discover_devices() -> List[Tuple[str, str]]:
                 m = re.search(r"Device ([0-9A-F:]{17}) (.+)", line)
                 if m:
                     mac, name = m.group(1), m.group(2).strip()
-                    if name != "n/a":
+                    if name.endswith("is nil") or re.match(r"^[A-Za-z][A-Za-z0-9]*:", name):
+                        am = re.match(r"Alias: (.+)", name)
+                        if am:
+                            seen[mac] = am.group(1)
+                    elif name != "n/a":
                         seen[mac] = name
                 draw_message([f"Scanning ({int(SCAN_SECONDS - (time.time() - start_time))}s)", f"Found: {len(seen)} devices"])
     finally:
@@ -263,7 +265,7 @@ class Payload:
             time.sleep(3)
         finally:
             LCD.LCD_Clear()
-            GPIO.cleanup()
+            pass  # GPIO shared with KTOX menu; do not tear down
             print("Bluetooth Scanner payload finished.")
 
 def check_dependencies():

@@ -13,6 +13,7 @@ Controls:
 
 import os
 import time
+import shutil
 import subprocess
 import RPi.GPIO as GPIO
 import LCD_1in44
@@ -59,16 +60,61 @@ def get_button():
     return None
 
 # ── BLUETOOTH ─────────────────────────
+
+_agent_proc = None
+def _ensure_agent():
+    """Persistent Just-Works pairing agent (one-shot agent cmds unregister)."""
+    global _agent_proc
+    if _agent_proc and _agent_proc.poll() is None:
+        return
+    if subprocess.run(["pgrep", "-x", "bt-agent"], capture_output=True).returncode == 0:
+        return
+    if shutil.which("bt-agent"):
+        _agent_proc = subprocess.Popen(["bt-agent", "-c", "NoInputNoOutput"],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        _agent_proc = subprocess.Popen(
+            "bluetoothctl --agent NoInputNoOutput",
+            shell=True, stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.5)
+
+def _info_flags(mac):
+    out = subprocess.run(["bluetoothctl", "info", mac], capture_output=True, text=True, timeout=10).stdout
+    return ("Paired: yes" in out, "Connected: yes" in out, out)
+
+def _pair_trust_connect(mac):
+    """Returns (ok, detail). Only claims success BlueZ confirms."""
+    _ensure_agent()
+    subprocess.run(["bluetoothctl", "pairable", "on"], capture_output=True, timeout=5)
+    paired, connected, _ = _info_flags(mac)
+    if not paired:
+        r = subprocess.run(["bluetoothctl", "--timeout", "45", "pair", mac],
+                           capture_output=True, text=True, timeout=55)
+        paired, connected, _ = _info_flags(mac)
+        if not paired:
+            lines = [l for l in (r.stdout + r.stderr).splitlines() if l.strip()]
+            return False, (lines[-1][:40] if lines else "pair failed")
+    subprocess.run(["bluetoothctl", "trust", mac], capture_output=True, timeout=10)
+    if not connected:
+        subprocess.run(["bluetoothctl", "--timeout", "20", "connect", mac],
+                       capture_output=True, text=True, timeout=30)
+        paired, connected, _ = _info_flags(mac)
+    return connected, ("paired+connected" if connected else "paired, not connected")
+
+_scan_proc = None
 def bt_cmd(cmd):
     return subprocess.getoutput(f"bluetoothctl {cmd}")
 
 def start_scan():
+    global _scan_proc
     bt_cmd("power on")
-    bt_cmd("agent on")
-    bt_cmd("default-agent")
-    bt_cmd("discoverable on")
+    _ensure_agent()
     bt_cmd("pairable on")
-    bt_cmd("scan on")
+    if not _scan_proc or _scan_proc.poll() is not None:
+        _scan_proc = subprocess.Popen(["bluetoothctl"], stdin=subprocess.PIPE,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+        _scan_proc.stdin.write("scan on\n"); _scan_proc.stdin.flush()
 
 def get_devices():
     out = bt_cmd("devices")
@@ -82,11 +128,9 @@ def get_devices():
     return devices
 
 def pair_device(mac):
-    draw_screen(["Pairing...", mac])
-    bt_cmd(f"pair {mac}")
-    bt_cmd(f"trust {mac}")
-    bt_cmd(f"connect {mac}")
-    draw_screen(["Connected!", mac])
+    draw_screen(["Pairing...", mac, "Confirm on device"])
+    ok, detail = _pair_trust_connect(mac)
+    draw_screen(["Connected!" if ok else "Failed", mac, detail])
     time.sleep(2)
 
 # ── MAIN LOOP ─────────────────────────
@@ -137,8 +181,10 @@ def main():
             pair_device(mac)
 
     bt_cmd("scan off")
+    bt_cmd("discoverable off")
+    bt_cmd("pairable off")
     LCD.LCD_Clear()
-    GPIO.cleanup()
+    pass  # GPIO shared with KTOX menu
 
 if __name__ == "__main__":
     main()

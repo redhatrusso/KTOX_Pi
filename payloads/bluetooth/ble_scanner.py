@@ -113,89 +113,54 @@ def _get_rssi(addr):
 # ── Scan thread ──────────────────────────────────────────────────────────────
 
 def _scan_loop():
-    """Run hcitool lescan in a loop, parse output."""
+    """Scan via BlueZ (bluetoothctl); parse names + RSSI property lines."""
     global scan_proc, status_msg
-
-    _hci_up()
-    time.sleep(0.3)
-
-    while True:
+    subprocess.run(["bluetoothctl", "power", "on"], capture_output=True, timeout=5)
+    proc = None
+    try:
+        proc = subprocess.Popen(["bluetoothctl"], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, bufsize=1)
         with lock:
-            if not scanning:
-                break
-
-        try:
-            proc = subprocess.Popen(
-                ["sudo", "hcitool", "-i", HCI_DEV, "lescan", "--duplicates"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+            scan_proc = proc
+        proc.stdin.write("scan on\n"); proc.stdin.flush()
+        for line in proc.stdout:
             with lock:
-                scan_proc = proc
-
-            for line in proc.stdout:
-                with lock:
-                    if not scanning:
-                        break
-
-                line = line.strip()
-                if not line:
-                    continue
-
-                # Format: AA:BB:CC:DD:EE:FF DeviceName
-                # or:     AA:BB:CC:DD:EE:FF (unknown)
-                parts = line.split(None, 1)
-                if not parts:
-                    continue
-                addr = parts[0].upper()
-                if not re.match(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$", addr):
-                    continue
-                name = parts[1] if len(parts) > 1 else "(unknown)"
-                if name == "(unknown)":
-                    name = ""
-
-                now_str = datetime.now().strftime("%H:%M:%S")
-
-                with lock:
-                    if addr in devices:
-                        prev = devices[addr]
-                        devices[addr] = {
-                            **prev,
-                            "name": name or prev["name"],
-                            "last_seen": now_str,
-                            "count": prev["count"] + 1,
-                        }
-                    else:
-                        devices[addr] = {
-                            "addr": addr,
-                            "name": name,
-                            "rssi": -100,
-                            "first_seen": now_str,
-                            "last_seen": now_str,
-                            "count": 1,
-                        }
-
-            proc.wait(timeout=2)
-
-        except Exception as exc:
+                if not scanning:
+                    break
+            m = re.search(r"Device ([0-9A-F:]{17}) (.+)", line)
+            if not m:
+                continue
+            addr, rest = m.group(1).upper(), m.group(2).strip()
+            now_str = datetime.now().strftime("%H:%M:%S")
             with lock:
-                status_msg = str(exc)[:20]
-            time.sleep(1)
-
-    # Cleanup process
-    with lock:
-        p = scan_proc
-        scan_proc = None
-    if p:
-        try:
-            p.terminate()
-            p.wait(timeout=3)
-        except Exception:
+                dev = devices.get(addr, {"addr": addr, "name": "", "rssi": -100,
+                                         "first_seen": now_str, "last_seen": now_str, "count": 0})
+                dev["last_seen"] = now_str
+                rm = re.match(r"RSSI: (-?\d+)", rest)
+                if rm:
+                    v = int(rm.group(1))
+                    if -120 <= v < 0:
+                        dev["rssi"] = v
+                elif rest.endswith("is nil") or re.match(r"^[A-Za-z][A-Za-z0-9]*:", rest):
+                    am = re.match(r"Alias: (.+)", rest)
+                    if am:
+                        dev["name"] = am.group(1)
+                else:
+                    dev["name"] = rest
+                    dev["count"] += 1
+                devices[addr] = dev
+    except Exception as exc:
+        with lock:
+            status_msg = str(exc)[:20]
+    finally:
+        if proc is not None:
             try:
-                p.kill()
+                proc.stdin.write("scan off\n"); proc.stdin.flush(); proc.terminate()
             except Exception:
                 pass
+        with lock:
+            scan_proc = None
 
 
 # ── RSSI updater thread ─────────────────────────────────────────────────────
@@ -256,7 +221,6 @@ def _start_scan():
         scanning = True
         status_msg = "Scanning..."
     threading.Thread(target=_scan_loop, daemon=True).start()
-    threading.Thread(target=_rssi_updater, daemon=True).start()
 
 
 def _stop_scan():
@@ -274,8 +238,6 @@ def _stop_scan():
                 p.kill()
             except Exception:
                 pass
-    time.sleep(0.3)
-    _hci_reset()
 
 
 # ── Sorted device list ──────────────────────────────────────────────────────
@@ -469,7 +431,7 @@ def main():
             LCD.LCD_Clear()
         except Exception:
             pass
-        GPIO.cleanup()
+        pass  # GPIO shared with KTOX menu
 
     return 0
 

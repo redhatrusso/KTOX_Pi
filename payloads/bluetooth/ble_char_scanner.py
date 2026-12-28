@@ -81,10 +81,8 @@ def cleanup(*_):
         running = False
         print("Cleaning up Bluetooth devices...", file=sys.stderr)
         draw_message("Cleaning up BLE...")
-        run_bt_command(["bluetoothctl", "power", "off"], "Failed to power off Bluetooth", display_error=False)
         run_bt_command(["bluetoothctl", "disconnect"], "Failed to disconnect Bluetooth", display_error=False)
         run_bt_command(["bluetoothctl", "scan", "off"], "Failed to stop Bluetooth scan", display_error=False)
-        run_bt_command(["pkill", "-f", "bluetoothctl"], "Failed to kill bluetoothctl processes", display_error=False)
         print("Bluetooth cleanup complete.", file=sys.stderr)
 
 signal.signal(signal.SIGINT, cleanup)
@@ -344,7 +342,7 @@ class Payload:
             time.sleep(3)
         finally:
             LCD.LCD_Clear()
-            GPIO.cleanup()
+            pass  # GPIO shared with KTOX menu
             print("BLE Char Scanner payload finished.")
 
 if __name__ == "__main__":

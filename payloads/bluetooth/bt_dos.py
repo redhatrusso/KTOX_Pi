@@ -368,7 +368,7 @@ def main():
             LCD.LCD_Clear()
         except Exception:
             pass
-        GPIO.cleanup()
+        pass  # GPIO shared with KTOX menu
 
     return 0
 

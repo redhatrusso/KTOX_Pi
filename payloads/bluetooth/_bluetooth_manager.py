@@ -5,6 +5,7 @@ import sys
 import os
 import time
 import signal
+import shutil
 import subprocess
 import re
 
@@ -37,6 +38,48 @@ draw = ImageDraw.Draw(image)
 font = ImageFont.load_default()
 
 # --- Helper Functions ---
+
+_agent_proc = None
+def _ensure_agent():
+    """Persistent Just-Works pairing agent (one-shot agent cmds unregister)."""
+    global _agent_proc
+    if _agent_proc and _agent_proc.poll() is None:
+        return
+    if subprocess.run(["pgrep", "-x", "bt-agent"], capture_output=True).returncode == 0:
+        return
+    if shutil.which("bt-agent"):
+        _agent_proc = subprocess.Popen(["bt-agent", "-c", "NoInputNoOutput"],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        _agent_proc = subprocess.Popen(
+            "bluetoothctl --agent NoInputNoOutput",
+            shell=True, stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.5)
+
+def _info_flags(mac):
+    out = subprocess.run(["bluetoothctl", "info", mac], capture_output=True, text=True, timeout=10).stdout
+    return ("Paired: yes" in out, "Connected: yes" in out, out)
+
+def _pair_trust_connect(mac):
+    """Returns (ok, detail). Only claims success BlueZ confirms."""
+    _ensure_agent()
+    subprocess.run(["bluetoothctl", "pairable", "on"], capture_output=True, timeout=5)
+    paired, connected, _ = _info_flags(mac)
+    if not paired:
+        r = subprocess.run(["bluetoothctl", "--timeout", "45", "pair", mac],
+                           capture_output=True, text=True, timeout=55)
+        paired, connected, _ = _info_flags(mac)
+        if not paired:
+            lines = [l for l in (r.stdout + r.stderr).splitlines() if l.strip()]
+            return False, (lines[-1][:40] if lines else "pair failed")
+    subprocess.run(["bluetoothctl", "trust", mac], capture_output=True, timeout=10)
+    if not connected:
+        subprocess.run(["bluetoothctl", "--timeout", "20", "connect", mac],
+                       capture_output=True, text=True, timeout=30)
+        paired, connected, _ = _info_flags(mac)
+    return connected, ("paired+connected" if connected else "paired, not connected")
+
 def cleanup(*_):
     global RUNNING
     if not RUNNING: return
@@ -45,7 +88,7 @@ def cleanup(*_):
     subprocess.run(["bluetoothctl", "scan", "off"], timeout=5, capture_output=True)
     print("Bluetooth Manager: Cleaning up GPIO...")
     if LCD: LCD.LCD_Clear()
-    GPIO.cleanup()
+    pass  # GPIO shared with KTOX menu
     print("Bluetooth Manager: Exiting.")
     sys.exit(0)
 
@@ -141,14 +184,11 @@ if __name__ == "__main__":
                     draw_message(f"Connecting to\n{name[:18]}...")
                     
                     # Chain commands for pairing, trusting, and connecting
-                    out, err = run_bt_command(f"pair {mac}\ntrust {mac}\nconnect {mac}", timeout=25)
-                    
-                    if "Connection successful" in out:
+                    ok, detail = _pair_trust_connect(mac)
+                    if ok:
                         draw_message(f"Connected to\n{name[:18]}!", fill=(231, 76, 60))
-                    elif "Failed to connect" in out or err:
-                        draw_message(f"Failed to\nconnect.", fill="RED")
-                    else: # Sometimes it connects without the "successful" message
-                        draw_message(f"Connected to\n{name[:18]}!", fill=(212, 172, 13))
+                    else:
+                        draw_message(f"Failed:\n{detail[:36]}", fill="RED")
 
                     time.sleep(4)
                     cleanup() # Exit after attempting connection
