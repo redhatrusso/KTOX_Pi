@@ -4,15 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="KTOx">
   <meta name="theme-color" content="#05060a">
-  <meta name="application-name" content="KTOx WebUI">
   <title>KTOx WebUI</title>
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="icon" type="image/png" href="./ktox.png?v=4">
-  <link rel="apple-touch-icon" href="./ktox.png?v=4">
+  <link rel="icon" type="image/png" href="./ktox.png?v=7">
+  <link rel="apple-touch-icon" href="./ktox.png?v=7">
+  <link rel="shortcut icon" href="./ktox.png?v=7">
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm/css/xterm.css">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
@@ -68,6 +66,31 @@
       box-shadow: var(--rj-shadow);
     }
     /* shared .device-shell base in device-shell.css */
+
+    /* Theme: Neon (default) */
+    .device-shell.theme-neon,
+    .device-shell[data-theme="neon"] {
+      box-shadow: 0 0 0 1px rgba(139,0,0,.3), 0 0 25px rgba(139,0,0,.12) inset, 0 0 40px rgba(139,0,0,.12);
+      background: linear-gradient(145deg, rgba(15,23,42,.65), rgba(15,23,42,.35));
+      border: 1px solid rgba(139,0,0,.25);
+      backdrop-filter: blur(8px);
+    }
+    .device-shell.theme-neon .rj-btn,
+    .device-shell[data-theme="neon"] .rj-btn {
+      box-shadow: 0 0 0 1px rgba(139,0,0,.25), 0 0 18px rgba(100,0,0,.18) inset;
+    }
+    .device-shell.theme-neon .rj-btn:active,
+    .device-shell.theme-neon .rj-btn.active,
+    .device-shell[data-theme="neon"] .rj-btn:active,
+    .device-shell[data-theme="neon"] .rj-btn.active {
+      filter: brightness(1.2);
+    }
+    .device-shell.theme-neon .screen-frame,
+    .device-shell[data-theme="neon"] .screen-frame {
+      border: 1px solid rgba(139,0,0,.3);
+      background: rgba(0,0,0,.8);
+      box-shadow: 0 0 40px rgba(139,0,0,0.2);
+    }
 
     /* Theme: Game Boy moved to device-shell.css */
 
@@ -332,6 +355,26 @@
       border-radius: 16px;
     }
 
+    #deviceShell {
+      transition: transform 0.3s ease;
+    }
+
+    #deviceShell.rotate-0 {
+      transform: rotate(0deg);
+    }
+
+    #deviceShell.rotate-90 {
+      transform: rotate(90deg);
+    }
+
+    #deviceShell.rotate-180 {
+      transform: rotate(180deg);
+    }
+
+    #deviceShell.rotate-270 {
+      transform: rotate(270deg);
+    }
+
     @media (max-width: 768px) {
       main {
         padding-left: 0.75rem !important;
@@ -365,7 +408,7 @@
     <aside id="sidebar" class="fixed md:sticky md:top-0 md:h-screen inset-y-0 left-0 z-40 w-64 -translate-x-full md:translate-x-0 transform transition bg-slate-950/60 border-r border-slate-800/70 backdrop-blur flex flex-col">
       <div class="p-4 border-b border-slate-800/70">
         <div class="flex items-center gap-3 select-none">
-          <img src="./ktox.png?v=2" alt="KTOx" class="h-10 drop-shadow-[0_0_16px_rgba(139,0,0,0.35)]"/>
+          <img src="./ktox.png?v=7" alt="KTOx" class="h-10 drop-shadow-[0_0_16px_rgba(139,0,0,0.35)]"/>
           <div>
             <div class="text-lg font-black tracking-wide"><span class="text-red-400">K</span>TOx_<span class="text-rose-400">P</span>i</div>
             <div class="text-[11px] text-slate-400">Remote Control</div>
@@ -376,6 +419,104 @@
       <nav class="p-3 space-y-2 flex-1 min-h-0 overflow-y-auto overscroll-contain">
         <button id="navDevice" type="button" class="w-full px-3 py-2 rounded-xl text-left text-sm font-semibold border border-red-400/30 bg-red-800/10 text-red-400 shadow-[0_0_16px_rgba(16,185,129,0.15)]"><i class="fa-solid fa-gamepad mr-2"></i>Device</button>
         <button id="navSystem" type="button" class="w-full px-3 py-2 rounded-xl text-left text-sm font-semibold border border-slate-400/20 bg-slate-800/40 text-slate-300 hover:text-white hover:bg-slate-700/50 transition"><i class="fa-solid fa-microchip mr-2"></i>System</button>
+        <div id="systemDropdown" class="hidden rounded-xl border border-slate-800/80 bg-slate-950/40 p-2 space-y-2">
+          <div class="flex items-center justify-between">
+            <div class="text-[11px] font-semibold text-red-400">System Monitor</div>
+            <div id="systemStatus" class="text-[10px] text-slate-400">Ready</div>
+          </div>
+
+          <div class="rounded-lg border border-slate-800/80 bg-slate-900/40 p-2">
+            <div class="text-[10px] text-slate-400 mb-1">CPU</div>
+            <div class="flex items-center justify-between">
+              <div id="sysCpuValue" class="text-sm font-semibold text-slate-100">0%</div>
+              <div id="sysTempValue" class="text-[10px] text-slate-400">--.- C</div>
+            </div>
+            <div class="mt-1 h-1.5 rounded bg-slate-800 overflow-hidden">
+              <div id="sysCpuBar" class="h-1.5 bg-red-800/80" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <div class="rounded-lg border border-slate-800/80 bg-slate-900/40 p-2">
+            <div class="text-[10px] text-slate-400 mb-1">Memory</div>
+            <div id="sysMemValue" class="text-sm font-semibold text-slate-100">0%</div>
+            <div id="sysMemMeta" class="text-[10px] text-slate-400">0 / 0</div>
+            <div class="mt-1 h-1.5 rounded bg-slate-800 overflow-hidden">
+              <div id="sysMemBar" class="h-1.5 bg-cyan-500/80" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <div class="rounded-lg border border-slate-800/80 bg-slate-900/40 p-2">
+            <div class="text-[10px] text-slate-400 mb-1">Disk (/)</div>
+            <div id="sysDiskValue" class="text-sm font-semibold text-slate-100">0%</div>
+            <div id="sysDiskMeta" class="text-[10px] text-slate-400">0 / 0</div>
+            <div class="mt-1 h-1.5 rounded bg-slate-800 overflow-hidden">
+              <div id="sysDiskBar" class="h-1.5 bg-fuchsia-500/80" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <div class="rounded-lg border border-slate-800/80 bg-slate-900/40 p-2 text-[10px] text-slate-300 space-y-1">
+            <div>Uptime: <span id="sysUptime">-</span></div>
+            <div>Load: <span id="sysLoad">-</span></div>
+            <div>Payload: <span id="sysPayload">none</span></div>
+          </div>
+
+          <button id="resourceSaverBtn" type="button" class="w-full px-3 py-2 rounded-lg bg-slate-800/80 border border-emerald-400/30 text-emerald-200 hover:bg-slate-700/80 transition text-xs font-semibold">
+            <i class="fa-solid fa-leaf mr-2"></i>Resource Saver
+          </button>
+
+          <div class="rounded-lg border border-red-400/20 bg-red-950/20 p-2 text-[10px] text-slate-300 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <div class="font-semibold text-red-300">Kali Pentest WebUI</div>
+              <div id="pentestStatus" class="text-slate-400">stopped</div>
+            </div>
+            <a id="pentestUrl" href="#" target="_blank" rel="noopener noreferrer" class="block truncate text-cyan-300 hover:text-cyan-100">No URL</a>
+            <div class="grid grid-cols-2 gap-2">
+              <button id="pentestStart" type="button" class="px-2 py-1 rounded bg-red-900/80 border border-red-300/30 text-white hover:bg-red-800/80">Start</button>
+              <button id="pentestOpen" type="button" class="px-2 py-1 rounded bg-red-950/70 border border-cyan-300/30 text-cyan-100 hover:bg-red-900/80">Open</button>
+              <button id="pentestStop" type="button" class="px-2 py-1 rounded bg-slate-800/80 border border-slate-600/50 text-slate-200 hover:bg-slate-700/80 col-span-2">Stop</button>
+            </div>
+          </div>
+
+          <div class="rounded-lg border border-cyan-400/20 bg-cyan-950/10 p-2 text-[10px] text-slate-300 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <div class="font-semibold text-cyan-300">Loki WebUI</div>
+              <div id="lokiStatus" class="text-slate-400">stopped</div>
+            </div>
+            <a id="lokiUrl" href="#" target="_blank" rel="noopener noreferrer" class="block truncate text-cyan-300 hover:text-cyan-100">No URL</a>
+            <div class="grid grid-cols-2 gap-2">
+              <button id="lokiStart" type="button" class="px-2 py-1 rounded bg-cyan-900/80 border border-cyan-300/30 text-white hover:bg-cyan-800/80">Start</button>
+              <button id="lokiOpen" type="button" class="px-2 py-1 rounded bg-slate-900/70 border border-cyan-300/30 text-cyan-100 hover:bg-slate-800/80">Open</button>
+              <button id="lokiStop" type="button" class="px-2 py-1 rounded bg-slate-800/80 border border-slate-600/50 text-slate-200 hover:bg-slate-700/80 col-span-2">Stop</button>
+            </div>
+          </div>
+
+          <div class="rounded-lg border border-cyan-400/20 bg-slate-950/50 p-2 text-[10px] text-slate-300 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <div class="font-semibold text-cyan-300">SDR Service</div>
+              <label class="inline-flex items-center gap-2 text-[10px] text-slate-300">
+                <input id="sdrServiceToggle" type="checkbox" class="accent-cyan-400">
+                <span id="sdrServiceState">checking</span>
+              </label>
+            </div>
+            <div id="sdrServiceStatus" class="text-[10px] text-slate-400">Checking ktox-sdr.service...</div>
+            <div class="grid grid-cols-2 gap-2">
+              <button id="sdrServiceStart" type="button" class="px-2 py-1 rounded bg-cyan-900/80 border border-cyan-300/30 text-white hover:bg-cyan-800/80">Start</button>
+              <a id="sdrServiceOpen" href="/sdr-suite" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded bg-slate-900/70 border border-cyan-300/30 text-cyan-100 hover:bg-slate-800/80 text-center">Open</a>
+              <button id="sdrServiceStop" type="button" class="px-2 py-1 rounded bg-slate-800/80 border border-slate-600/50 text-slate-200 hover:bg-slate-700/80">Stop</button>
+              <button id="sdrServiceRefresh" type="button" class="px-2 py-1 rounded bg-slate-800/80 border border-slate-600/50 text-slate-200 hover:bg-slate-700/80">Refresh</button>
+            </div>
+          </div>
+
+          <div class="rounded-lg border border-slate-800/80 bg-slate-900/40 p-2">
+            <div class="text-[10px] text-slate-400 mb-1">Interfaces</div>
+            <div id="sysInterfaces" class="text-[10px] text-slate-300 space-y-1">
+              <div class="text-slate-500">No data yet</div>
+            </div>
+          </div>
+        </div>
+        <button id="navPentest" type="button" class="w-full px-3 py-2 rounded-xl text-left text-sm font-semibold border border-slate-400/20 bg-slate-800/40 text-slate-300 hover:text-white hover:bg-slate-700/50 transition"><i class="fa-solid fa-shield-halved mr-2"></i>Pentest Suite</button>
+        <button id="navLoki" type="button" class="w-full px-3 py-2 rounded-xl text-left text-sm font-semibold border border-slate-400/20 bg-slate-800/40 text-slate-300 hover:text-white hover:bg-slate-700/50 transition"><i class="fa-solid fa-bolt mr-2"></i>Loki WebUI</button>
+        <a id="navSdr" href="/sdr-suite" target="_blank" rel="noopener noreferrer" class="w-full px-3 py-2 rounded-xl text-left text-sm font-semibold border border-slate-400/20 bg-slate-800/40 text-slate-300 hover:text-white hover:bg-slate-700/50 transition block"><i class="fa-solid fa-satellite-dish mr-2"></i>SDR Suite</a>
         <button id="navLoot" type="button" class="w-full px-3 py-2 rounded-xl text-left text-sm font-semibold border border-slate-400/20 bg-slate-800/40 text-slate-300 hover:text-white hover:bg-slate-700/50 transition"><i class="fa-solid fa-vault mr-2"></i>Loot</button>
         <button id="navSettings" type="button" class="w-full px-3 py-2 rounded-xl text-left text-sm font-semibold border border-slate-400/20 bg-slate-800/40 text-slate-300 hover:text-white hover:bg-slate-700/50 transition"><i class="fa-solid fa-sliders mr-2"></i>Settings</button>
         <a id="navPayloadStudio" href="./ide.html" class="w-full px-3 py-2 rounded-xl text-left text-sm font-semibold border border-slate-400/20 bg-slate-800/40 text-slate-300 hover:text-white hover:bg-slate-700/50 transition block"><i class="fa-solid fa-code mr-2"></i>Payload Studio</a>
@@ -398,70 +539,19 @@
       </nav>
     </aside>
 
-    <!-- System Monitor Dropdown (positioned outside sidebar for mobile visibility) -->
-    <div id="systemDropdown" class="hidden rounded-xl border border-slate-800/80 bg-slate-950/40 p-2 space-y-2">
-      <div class="flex items-center justify-between">
-        <div class="text-[11px] font-semibold text-red-400">System Monitor</div>
-        <div id="systemStatus" class="text-[10px] text-slate-400">Ready</div>
+    <!-- Mobile top bar (outside main for fixed positioning) -->
+    <div id="mobileTopBar" class="flex items-center justify-between mb-4 md:mb-6 px-3 py-2 border border-slate-800/70 bg-slate-950/45 backdrop-blur rounded-xl">
+      <div class="flex items-center gap-2 text-[11px] text-slate-300">
+        <i class="fa-solid fa-terminal text-red-400"></i>
+        <span class="tracking-wide">KTOx_Pi CyberDeck Control Panel</span>
       </div>
-
-      <div class="rounded-lg border border-slate-800/80 bg-slate-900/40 p-2">
-        <div class="text-[10px] text-slate-400 mb-1">CPU</div>
-        <div class="flex items-center justify-between">
-          <div id="sysCpuValue" class="text-sm font-semibold text-slate-100">0%</div>
-          <div id="sysTempValue" class="text-[10px] text-slate-400">--.- C</div>
-        </div>
-        <div class="mt-1 h-1.5 rounded bg-slate-800 overflow-hidden">
-          <div id="sysCpuBar" class="h-1.5 bg-red-800/80" style="width: 0%"></div>
-        </div>
-      </div>
-
-      <div class="rounded-lg border border-slate-800/80 bg-slate-900/40 p-2">
-        <div class="text-[10px] text-slate-400 mb-1">Memory</div>
-        <div id="sysMemValue" class="text-sm font-semibold text-slate-100">0%</div>
-        <div id="sysMemMeta" class="text-[10px] text-slate-400">0 / 0</div>
-        <div class="mt-1 h-1.5 rounded bg-slate-800 overflow-hidden">
-          <div id="sysMemBar" class="h-1.5 bg-cyan-500/80" style="width: 0%"></div>
-        </div>
-      </div>
-
-      <div class="rounded-lg border border-slate-800/80 bg-slate-900/40 p-2">
-        <div class="text-[10px] text-slate-400 mb-1">Disk (/)</div>
-        <div id="sysDiskValue" class="text-sm font-semibold text-slate-100">0%</div>
-        <div id="sysDiskMeta" class="text-[10px] text-slate-400">0 / 0</div>
-        <div class="mt-1 h-1.5 rounded bg-slate-800 overflow-hidden">
-          <div id="sysDiskBar" class="h-1.5 bg-fuchsia-500/80" style="width: 0%"></div>
-        </div>
-      </div>
-
-      <div class="rounded-lg border border-slate-800/80 bg-slate-900/40 p-2 text-[10px] text-slate-300 space-y-1">
-        <div>Uptime: <span id="sysUptime">-</span></div>
-        <div>Load: <span id="sysLoad">-</span></div>
-        <div>Payload: <span id="sysPayload">none</span></div>
-      </div>
-
-      <div class="rounded-lg border border-slate-800/80 bg-slate-900/40 p-2">
-        <div class="text-[10px] text-slate-400 mb-1">Interfaces</div>
-        <div id="sysInterfaces" class="text-[10px] text-slate-300 space-y-1">
-          <div class="text-slate-500">No data yet</div>
-        </div>
+      <div class="flex items-center gap-2">
+        <button id="menuToggle" type="button" class="md:hidden px-3 py-2 rounded-lg bg-slate-800/60 border border-slate-600/40 text-slate-200"><i class="fa-solid fa-bars"></i></button>
       </div>
     </div>
 
     <main class="flex-1 px-4 py-6 md:px-8">
-      <div id="mobileTopBar" class="sticky top-0 z-20 mb-4 md:mb-6 -mx-4 px-4 md:mx-0 md:px-0 md:relative flex items-center justify-between py-2 md:py-4 px-3 md:px-0 border border-slate-800/70 md:border-slate-800/70 bg-slate-950/95 md:bg-slate-950/45 backdrop-blur rounded-none md:rounded-xl">
-        <div class="flex items-center gap-2 text-[11px] text-slate-300">
-          <i class="fa-solid fa-terminal text-red-400"></i>
-          <span class="tracking-wide">WEBUI CONTROL DECK</span>
-        </div>
-        <div class="flex items-center gap-2">
-          <button id="menuToggle" type="button" class="md:hidden px-3 py-2 rounded-lg bg-slate-800/60 border border-slate-600/40 text-slate-200"><i class="fa-solid fa-bars"></i></button>
-          <button id="settingsToggle" type="button" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800/80 border border-slate-600/40 text-slate-200 hover:bg-slate-700/80 transition"><i class="fa-solid fa-sliders"></i></button>
-        </div>
-      </div>
-
-      <!-- Device card -->
-      <div id="deviceTab" class="block overflow-y-hidden">
+      <div id="deviceTab" class="block">
         <div class="flex flex-col md:flex-row md:items-start md:gap-6">
           <div class="terminal-col md:order-1 order-2 flex-1 min-w-0">
             <div class="terminal-wrap terminal-divider md:pr-6">
@@ -474,7 +564,7 @@
                 </div>
               </div>
               <div id="terminal" class="terminal-body"></div>
-              <div id="terminalQuickBar" class="flex flex-wrap items-center gap-1.5 px-3 py-2 border-t border-slate-800/70">
+              <div class="flex flex-wrap items-center gap-1.5 px-3 py-2 border-t border-slate-800/70">
                 <button class="shell-key-btn" data-shell-key="&#x03;" title="Ctrl+C">^C</button>
                 <button class="shell-key-btn" data-shell-key="&#x04;" title="Ctrl+D">^D</button>
                 <button class="shell-key-btn" data-shell-key="&#x1a;" title="Ctrl+Z">^Z</button>
@@ -492,41 +582,52 @@
 
           <div class="device-shell-col md:order-2 order-1 flex justify-center md:justify-end md:pl-6">
             <div id="deviceShell" data-theme="neon" class="device-shell theme-neon rounded-3xl p-4 md:p-5 w-full md:w-fit mx-auto md:mx-0">
+      <div class="syndicate-bezel" aria-hidden="true"></div>
+      <div class="syndicate-accent-top" aria-hidden="true"></div>
+      <div class="syndicate-accent-bottom" aria-hidden="true"></div>
+      <div class="syndicate-speaker-top" aria-hidden="true"></div>
+      <div class="syndicate-brand" aria-hidden="true">KTOx_Pi</div>
       <div class="pager-clip" aria-hidden="true"></div>
       <div class="pager-brand">KTOx_Pi</div>
       <div class="pager-speaker" aria-hidden="true">
         <span></span><span></span><span></span><span></span><span></span>
       </div>
-      <div class="syndicate-bezel" aria-hidden="true"></div>
-      <div class="syndicate-accent-top" aria-hidden="true"></div>
-      <div class="syndicate-accent-bottom" aria-hidden="true"></div>
-      <div class="syndicate-speaker-top" aria-hidden="true"></div>
-      <div class="syndicate-brand">KTOX</div>
-      <!-- Default layout (Syndicate / Dark Cyberdeck) -->
-      <div class="layout-default">
-        <div class="screen-frame">
-          <canvas id="screen" width="128" height="128" class="w-[240px] md:w-[300px] aspect-square"></canvas>
-        </div>
-        <div class="flex justify-between mb-4">
-          <div class="grid grid-cols-3 grid-rows-3 gap-2">
+      <!-- Default layout (Neon / Pager) -->
+      <div class="layout-default grid grid-cols-2 md:grid-cols-[120px_auto_120px] gap-3 md:gap-4 md:justify-items-center items-center w-full">
+        <!-- Left pad -->
+        <div class="order-2 md:order-1 flex md:block justify-center">
+          <div class="grid grid-cols-3 grid-rows-3 gap-1.5 w-[120px]">
             <div></div>
-            <button class="rj-btn" data-btn="UP">▲</button>
+            <button class="rj-btn dpad-btn rounded-xl bg-slate-800/70 hover:bg-slate-700/70 w-10 h-10 flex items-center justify-center backdrop-blur ring-1 ring-white/10 hover:ring-red-400/30 transition" data-btn="UP">▲</button>
             <div></div>
-            <button class="rj-btn" data-btn="LEFT">◄</button>
-            <button class="rj-btn" data-btn="OK" aria-label="OK"></button>
-            <button class="rj-btn" data-btn="RIGHT">►</button>
+            <button class="rj-btn dpad-btn rounded-xl bg-slate-800/70 hover:bg-slate-700/70 w-10 h-10 flex items-center justify-center backdrop-blur ring-1 ring-white/10 hover:ring-red-400/30 transition" data-btn="LEFT">◄</button>
+            <button class="rj-btn ok-btn rounded-xl bg-red-900/80 hover:bg-red-800/80 w-10 h-10 flex items-center justify-center ring-1 ring-red-300/40 transition" data-btn="OK" aria-label="OK"></button>
+            <button class="rj-btn dpad-btn rounded-xl bg-slate-800/70 hover:bg-slate-700/70 w-10 h-10 flex items-center justify-center backdrop-blur ring-1 ring-white/10 hover:ring-red-400/30 transition" data-btn="RIGHT">►</button>
             <div></div>
-            <button class="rj-btn" data-btn="DOWN">▼</button>
+            <button class="rj-btn dpad-btn rounded-xl bg-slate-800/70 hover:bg-slate-700/70 w-10 h-10 flex items-center justify-center backdrop-blur ring-1 ring-white/10 hover:ring-red-400/30 transition" data-btn="DOWN">▼</button>
             <div></div>
           </div>
-          <div class="flex flex-col gap-2 side-buttons">
-            <button class="rj-btn key-btn" data-btn="KEY1">KEY1</button>
-            <button class="rj-btn key-btn" data-btn="KEY2">KEY2</button>
-            <button class="rj-btn key-btn" data-btn="KEY3">KEY3</button>
-          </div>
         </div>
-        <div class="text-center text-xs text-gray-300">OK = Enter · KEY3 = Esc</div>
-        <div id="status" class="status-text text-center text-[11px] text-gray-500 mt-1">Connecting…</div>
+
+        <!-- Screen -->
+        <div class="order-1 md:order-2 col-span-2 md:col-span-1">
+          <div class="screen-frame rounded-2xl p-2">
+            <div class="flex items-center justify-center">
+              <canvas id="screen" width="128" height="128" class="w-full md:w-[300px] aspect-square"></canvas>
+            </div>
+          </div>
+          <div class="pager-text mt-3 text-center text-xs text-slate-400">OK = Enter · KEY3 = Esc</div>
+          <div id="status" class="status-text pager-text mt-1 text-center text-[11px] text-slate-500">Connecting…</div>
+        </div>
+
+        <!-- Right buttons -->
+        <div class="order-3 md:order-3 flex flex-col items-stretch gap-2 md:items-stretch">
+          <button class="rj-btn key-btn rounded-xl bg-fuchsia-700/80 hover:bg-fuchsia-600/80 px-3 py-2 w-full md:w-24 ring-1 ring-white/10 transition" data-btn="KEY1">KEY1</button>
+          <button class="rj-btn key-btn rounded-xl bg-fuchsia-700/80 hover:bg-fuchsia-600/80 px-3 py-2 w-full md:w-24 ring-1 ring-white/10 transition" data-btn="KEY2">KEY2</button>
+          <button class="rj-btn key-btn rounded-xl bg-fuchsia-700/80 hover:bg-fuchsia-600/80 px-3 py-2 w-full md:w-24 ring-1 ring-white/10 transition" data-btn="KEY3">KEY3</button>
+          <button onclick="tapInput('MANUAL_LOCK')" class="rounded-xl bg-slate-700/70 hover:bg-slate-600/90 px-3 py-2 w-full md:w-24 ring-1 ring-slate-500/30 text-slate-300 hover:text-white text-xs font-bold transition" title="Lock screen">&#xf023;</button>
+          <button onclick="exitStealth()" class="rounded-xl bg-red-900/70 hover:bg-red-700/90 px-3 py-2 w-full md:w-24 ring-1 ring-red-500/30 text-red-300 hover:text-white text-xs font-bold transition" title="Exit stealth mode">EXIT<br>STEALTH</button>
+        </div>
       </div>
 
       <!-- Game Boy layout -->
@@ -581,23 +682,23 @@
         </div>
         <div class="pager-text text-center text-[11px] mt-4">OK = Enter · KEY3 = Esc</div>
         <div class="status-text pager-text text-center text-[10px] mt-1">Connecting…</div>
-          </div>
+      </div>
 
-      <!-- Syndicate layout (Cyberdeck theme) -->
+      <!-- Syndicate layout -->
       <div class="layout-syndicate hidden">
         <div class="screen-frame">
           <canvas id="screen-syndicate" width="128" height="128" class="w-[240px] md:w-[300px] aspect-square"></canvas>
         </div>
-        <div class="flex justify-between mb-4">
+        <div class="flex justify-between mb-4 mt-4">
           <div class="grid grid-cols-3 grid-rows-3 gap-2">
             <div></div>
-            <button class="rj-btn" data-btn="UP">▲</button>
+            <button class="rj-btn" data-btn="UP">â–²</button>
             <div></div>
-            <button class="rj-btn" data-btn="LEFT">◄</button>
+            <button class="rj-btn" data-btn="LEFT">â—„</button>
             <button class="rj-btn" data-btn="OK" aria-label="OK"></button>
-            <button class="rj-btn" data-btn="RIGHT">►</button>
+            <button class="rj-btn" data-btn="RIGHT">â–º</button>
             <div></div>
-            <button class="rj-btn" data-btn="DOWN">▼</button>
+            <button class="rj-btn" data-btn="DOWN">â–¼</button>
             <div></div>
           </div>
           <div class="flex flex-col gap-2 side-buttons">
@@ -606,70 +707,83 @@
             <button class="rj-btn key-btn" data-btn="KEY3">KEY3</button>
           </div>
         </div>
-        <div class="text-center text-xs text-gray-300">OK = Enter · KEY3 = Esc</div>
-        <div id="status-syndicate" class="status-text text-center text-[11px] text-gray-500 mt-1">Connecting…</div>
+        <div class="text-center text-[11px] mt-4">OK = Enter Â· KEY3 = Esc</div>
+        <div id="status-syndicate" class="status-text text-center text-[10px] mt-1">Connectingâ€¦</div>
       </div>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- System Stats (mobile-optimized) -->
-      <div id="systemTab" class="hidden">
-        <div class="rounded-3xl border border-slate-700/60 bg-slate-900/40 backdrop-blur p-4 md:p-5 max-w-3xl mx-auto shadow-[0_0_30px_rgba(15,23,42,0.35)] space-y-3">
-          <div class="flex items-center justify-between mb-2">
-            <div class="text-sm font-semibold text-red-400">System Monitor</div>
-            <div id="mobileSystemStatus" class="text-[11px] text-slate-400">Ready</div>
-          </div>
-
-          <div class="rounded-xl border border-slate-800/80 bg-slate-950/40 p-3">
-            <div class="text-xs text-slate-400 mb-1.5">CPU Usage</div>
-            <div class="flex items-center justify-between mb-1">
-              <span class="text-lg font-bold text-red-400" id="mobSysCpuValue">0%</span>
-              <span class="text-xs text-slate-500" id="mobSysTempValue">--.- C</span>
+      <!-- Kali Pentest Suite -->
+      <div id="pentestTab" class="hidden space-y-4">
+        <div class="rounded-3xl border border-red-400/20 bg-slate-950/60 backdrop-blur overflow-hidden shadow-[0_0_30px_rgba(15,23,42,0.35)]">
+          <div class="px-4 py-3 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div class="text-sm font-semibold text-red-400"><i class="fa-solid fa-desktop mr-2"></i>Kali Linux Desktop noVNC</div>
+              <div id="desktopFrameStatus" class="text-[11px] text-slate-400">Open Pentest to start a Kali Linux desktop; this is not the KTOX LCD mirror.</div>
             </div>
-            <div class="h-2 rounded bg-slate-800 overflow-hidden">
-              <div id="mobSysCpuBar" class="h-2 bg-red-800/80" style="width: 0%"></div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button id="desktopFrameInstallDeps" type="button" class="hidden px-3 py-1.5 text-xs rounded-lg bg-amber-900/80 border border-amber-300/40 text-amber-50 hover:bg-amber-800/80 transition">Install Desktop Deps</button>
+              <button id="desktopFrameStart" type="button" class="px-3 py-1.5 text-xs rounded-lg bg-red-900/80 border border-red-300/30 text-white hover:bg-red-800/80 transition">Start Desktop</button>
+              <button id="desktopFrameReload" type="button" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800/80 border border-slate-600/50 text-slate-200 hover:bg-slate-700/80 transition">Reload</button>
+              <a id="desktopFrameExternal" href="#" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800/80 border border-cyan-300/30 text-cyan-100 hover:bg-slate-700/80 transition pointer-events-none">Open new tab</a>
+              <button id="desktopFrameStop" type="button" class="px-3 py-1.5 text-xs rounded-lg bg-slate-900/80 border border-slate-600/50 text-slate-200 hover:bg-slate-800/80 transition">Stop Desktop</button>
             </div>
           </div>
+          <div class="bg-black/40">
+            <iframe id="desktopFrame" title="Kali Linux Desktop noVNC" class="w-full h-[calc(100dvh-180px)] min-h-[620px] border-0 bg-black" sandbox="allow-forms allow-modals allow-same-origin allow-scripts allow-downloads allow-popups allow-pointer-lock"></iframe>
+          </div>
+        </div>
 
-          <div class="rounded-xl border border-slate-800/80 bg-slate-950/40 p-3">
-            <div class="text-xs text-slate-400 mb-1.5">Memory</div>
-            <div class="flex items-center justify-between mb-1">
-              <span class="text-lg font-bold text-cyan-400" id="mobSysMemValue">0%</span>
-              <span class="text-xs text-slate-500" id="mobSysMemMeta">0 / 0</span>
+        <details class="rounded-3xl border border-red-400/20 bg-slate-950/50 backdrop-blur overflow-hidden shadow-[0_0_20px_rgba(15,23,42,0.25)]">
+          <summary class="cursor-pointer select-none px-4 py-3 border-b border-slate-800/80 text-sm font-semibold text-red-300"><i class="fa-solid fa-shield-halved mr-2"></i>KTOX Kali Tool Suite</summary>
+          <div class="px-4 py-3 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div class="text-sm font-semibold text-red-400">Structured Tool Console</div>
+              <div id="pentestFrameStatus" class="text-[11px] text-slate-400">Start the server to load the tool console.</div>
             </div>
-            <div class="h-2 rounded bg-slate-800 overflow-hidden">
-              <div id="mobSysMemBar" class="h-2 bg-cyan-500/80" style="width: 0%"></div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button id="pentestFrameStart" type="button" class="px-3 py-1.5 text-xs rounded-lg bg-red-900/80 border border-red-300/30 text-white hover:bg-red-800/80 transition">Start Tools</button>
+              <button id="pentestFrameReload" type="button" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800/80 border border-slate-600/50 text-slate-200 hover:bg-slate-700/80 transition">Reload</button>
+              <a id="pentestFrameExternal" href="#" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800/80 border border-cyan-300/30 text-cyan-100 hover:bg-slate-700/80 transition pointer-events-none">Open new tab</a>
+              <button id="pentestFrameStop" type="button" class="px-3 py-1.5 text-xs rounded-lg bg-slate-900/80 border border-slate-600/50 text-slate-200 hover:bg-slate-800/80 transition">Stop Tools</button>
             </div>
           </div>
-
-          <div class="rounded-xl border border-slate-800/80 bg-slate-950/40 p-3">
-            <div class="text-xs text-slate-400 mb-1.5">Disk (/)</div>
-            <div class="flex items-center justify-between mb-1">
-              <span class="text-lg font-bold text-fuchsia-400" id="mobSysDiskValue">0%</span>
-              <span class="text-xs text-slate-500" id="mobSysDiskMeta">0 / 0</span>
-            </div>
-            <div class="h-2 rounded bg-slate-800 overflow-hidden">
-              <div id="mobSysDiskBar" class="h-2 bg-fuchsia-500/80" style="width: 0%"></div>
-            </div>
+          <div class="bg-black/40">
+            <iframe id="pentestFrame" title="KTOX Kali Tool Suite" class="w-full h-[calc(100dvh-180px)] min-h-[620px] border-0 bg-black" sandbox="allow-forms allow-modals allow-same-origin allow-scripts allow-downloads allow-popups"></iframe>
           </div>
+        </details>
+      </div>
 
-          <div class="rounded-xl border border-slate-800/80 bg-slate-950/40 p-3 space-y-1.5">
-            <div class="text-xs text-slate-400">System Info</div>
-            <div class="text-xs text-slate-300">Uptime: <span id="mobSysUptime">-</span></div>
-            <div class="text-xs text-slate-300">Load Avg: <span id="mobSysLoad">-</span></div>
-            <div class="text-xs text-slate-300">Payload: <span id="mobSysPayload">none</span></div>
-          </div>
-
-          <div class="rounded-xl border border-slate-800/80 bg-slate-950/40 p-3">
-            <div class="text-xs text-slate-400 mb-2">Network Interfaces</div>
-            <div id="mobSysInterfaces" class="text-xs text-slate-300 space-y-1.5">
-              <div class="text-slate-500">No data yet</div>
+      <!-- Loki WebUI -->
+      <div id="lokiTab" class="hidden">
+        <div class="rounded-3xl border border-cyan-400/20 bg-slate-950/60 backdrop-blur overflow-hidden shadow-[0_0_30px_rgba(15,23,42,0.35)]">
+          <div class="px-4 py-3 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div class="text-sm font-semibold text-cyan-300"><i class="fa-solid fa-bolt mr-2"></i>Loki Reconnaissance WebUI</div>
+              <div id="lokiFrameStatus" class="text-[11px] text-slate-400">Start Loki to load the reconnaissance console.</div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button id="lokiFrameStart" type="button" class="px-3 py-1.5 text-xs rounded-lg bg-cyan-900/80 border border-cyan-300/30 text-white hover:bg-cyan-800/80 transition">Start</button>
+              <button id="lokiFrameReload" type="button" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800/80 border border-slate-600/50 text-slate-200 hover:bg-slate-700/80 transition">Reload</button>
+              <a id="lokiFrameExternal" href="#" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800/80 border border-cyan-300/30 text-cyan-100 hover:bg-slate-700/80 transition pointer-events-none">Open new tab</a>
+              <button id="lokiFrameStop" type="button" class="px-3 py-1.5 text-xs rounded-lg bg-slate-900/80 border border-slate-600/50 text-slate-200 hover:bg-slate-800/80 transition">Stop</button>
             </div>
           </div>
-
-          <button type="button" class="w-full px-4 py-2 rounded-lg bg-red-900/80 border border-red-300/30 text-white hover:bg-red-800/80 transition text-sm font-semibold" onclick="loadMobileSystemStatus()">Refresh</button>
+          <div class="bg-black/40 relative">
+            <div id="lokiFrameEmpty" class="min-h-[360px] md:min-h-[620px] flex items-center justify-center px-6 py-12 text-center">
+              <div class="max-w-lg rounded-2xl border border-cyan-400/20 bg-slate-950/80 p-5 shadow-[0_0_24px_rgba(8,145,178,0.12)]">
+                <div class="text-cyan-300 text-sm font-semibold"><i class="fa-solid fa-bolt mr-2"></i>Loki console is ready to embed</div>
+                <p class="mt-2 text-xs leading-5 text-slate-400">Start Loki to load its WebUI here through the authenticated KTOx proxy. If setup has not been run yet, start will report that <code class="text-cyan-200">vendor/loki</code> is missing.</p>
+                <div class="mt-4 flex flex-wrap justify-center gap-2">
+                  <button id="lokiFrameEmptyStart" type="button" class="px-3 py-1.5 text-xs rounded-lg bg-cyan-900/80 border border-cyan-300/30 text-white hover:bg-cyan-800/80 transition">Start Loki</button>
+                  <a href="./ide.html" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800/80 border border-slate-600/50 text-slate-200 hover:bg-slate-700/80 transition">Payload Studio</a>
+                </div>
+              </div>
+            </div>
+            <iframe id="lokiFrame" title="Loki Reconnaissance WebUI" class="hidden w-full h-[calc(100dvh-180px)] min-h-[620px] border-0 bg-black" sandbox="allow-forms allow-modals allow-same-origin allow-scripts allow-downloads allow-popups"></iframe>
+          </div>
         </div>
       </div>
 
@@ -678,27 +792,16 @@
         <div class="rounded-3xl border border-slate-700/60 bg-slate-900/40 backdrop-blur p-4 md:p-5 max-w-3xl mx-auto shadow-[0_0_30px_rgba(15,23,42,0.35)] space-y-4">
           <div class="flex items-center justify-between">
             <div class="text-sm font-semibold text-red-400">Settings</div>
-            <div class="text-[11px] text-slate-400">Current theme: <span id="themeName">Syndicate</span></div>
+            <div class="text-[11px] text-slate-400">Current theme: <span id="themeName">Neon</span></div>
           </div>
 
           <div class="rounded-xl border border-slate-800/70 bg-slate-950/40 p-3">
             <div class="text-xs font-semibold text-slate-200 mb-2">Themes</div>
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <button type="button" data-theme="neon" class="px-3 py-2 rounded-lg text-left text-xs font-semibold border border-slate-500/20 bg-slate-900/40 text-slate-300 hover:bg-slate-800/60 transition">Syndicate</button>
+            <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
+              <button type="button" data-theme="neon" class="px-3 py-2 rounded-lg text-left text-xs font-semibold border border-slate-500/20 bg-slate-900/40 text-slate-300 hover:bg-slate-800/60 transition">Neon</button>
+              <button type="button" data-theme="syndicate" class="px-3 py-2 rounded-lg text-left text-xs font-semibold border border-slate-500/20 bg-slate-900/40 text-slate-300 hover:bg-slate-800/60 transition">Syndicate</button>
               <button type="button" data-theme="gameboy" class="px-3 py-2 rounded-lg text-left text-xs font-semibold border border-slate-500/20 bg-slate-900/40 text-slate-300 hover:bg-slate-800/60 transition">Game Boy</button>
               <button type="button" data-theme="pager" class="px-3 py-2 rounded-lg text-left text-xs font-semibold border border-slate-500/20 bg-slate-900/40 text-slate-300 hover:bg-slate-800/60 transition">Pager</button>
-            </div>
-          </div>
-
-          <div class="rounded-xl border border-slate-800/70 bg-slate-950/40 p-3">
-            <div class="text-xs font-semibold text-slate-200 mb-2">WebSocket Connection (iOS PWA)</div>
-            <p class="text-[11px] text-slate-400 mb-2">For iOS web apps, use the device IP address instead of hostname. Format: ws://192.168.1.100:8765/</p>
-            <label for="wsUrlOverrideInput" class="block text-[11px] text-slate-400 mb-1">WebSocket URL (optional)</label>
-            <input id="wsUrlOverrideInput" type="text" autocomplete="off" placeholder="ws://192.168.1.100:8765/" class="w-full px-3 py-2 rounded-lg bg-slate-900/70 border border-slate-700/60 text-slate-100 text-xs focus:outline-none focus:ring-1 focus:ring-red-400/50">
-            <div class="mt-2 flex items-center gap-2">
-              <button id="wsUrlOverrideSave" type="button" class="px-3 py-1.5 text-xs rounded-lg bg-red-900/80 border border-red-300/30 text-white hover:bg-red-800/80 transition">Save</button>
-              <button id="wsUrlOverrideClear" type="button" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800/80 border border-slate-600/40 text-slate-200 hover:bg-slate-700/80 transition">Clear</button>
-              <div id="wsUrlStatus" class="text-[11px] text-slate-400">Ready</div>
             </div>
           </div>
 
@@ -731,19 +834,8 @@
             </div>
           </div>
 
-          <div class="rounded-xl border border-slate-800/70 bg-slate-950/40 p-3">
-            <div class="text-xs font-semibold text-slate-200 mb-2">WebSocket Connection (iOS PWA)</div>
-            <label for="wsUrlOverrideInput" class="block text-[11px] text-slate-400 mb-1">Manual WebSocket URL</label>
-            <input id="wsUrlOverrideInput" type="text" placeholder="wss://example.com/ws or ws://192.168.0.50:8765/" class="w-full px-3 py-2 rounded-lg bg-slate-900/70 border border-slate-700/60 text-slate-100 text-xs focus:outline-none focus:ring-1 focus:ring-red-400/50 mb-2">
-            <div class="mt-2 flex items-center gap-2">
-              <button id="wsUrlOverrideSave" type="button" class="px-3 py-1.5 text-xs rounded-lg bg-red-900/80 border border-red-300/30 text-white hover:bg-red-800/80 transition">Save</button>
-              <button id="wsUrlOverrideClear" type="button" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800/80 border border-slate-600/40 text-slate-200 hover:bg-slate-700/80 transition">Clear</button>
-              <div id="wsUrlStatus" class="text-[11px] text-slate-400">No override</div>
-            </div>
-          </div>
-
-          <div class="rounded-xl border border-slate-800/70 bg-slate-950/40 p-3">
-            <button id="settingsLogoutBtn" type="button" class="w-full px-4 py-2 rounded-lg bg-red-900/80 border border-red-300/30 text-white hover:bg-red-800/80 transition text-sm font-semibold"><i class="fa-solid fa-right-from-bracket mr-2"></i>Logout</button>
+          <div class="flex justify-end pt-2">
+            <button id="logoutBtn" type="button" class="px-4 py-2 text-xs font-semibold rounded-lg bg-red-900/80 border border-red-300/30 text-white hover:bg-red-800/80 transition"><i class="fa-solid fa-right-from-bracket mr-1"></i>Logout</button>
           </div>
         </div>
       </div>
@@ -754,7 +846,96 @@
           <div class="text-sm font-semibold text-red-400"><i class="fa-solid fa-bolt mr-2"></i>Payloads</div>
           <button id="payloadsMobRefresh" type="button" class="px-2 py-1 text-[10px] rounded-md bg-slate-800/70 border border-slate-600/40 text-slate-200 hover:bg-slate-700/70 transition"><i class="fa-solid fa-rotate-right mr-1"></i>Refresh</button>
         </div>
+        <div class="mb-3 rounded-xl border border-slate-800/70 bg-slate-950/40 p-3 space-y-2">
+          <div class="flex items-center justify-between">
+            <div class="text-xs font-semibold text-red-300"><i class="fa-solid fa-gamepad mr-1"></i>Game Center</div>
+            <button id="gameCenterRefresh" type="button" class="px-2 py-1 text-[10px] rounded-md bg-slate-800/70 border border-slate-600/40 text-slate-200 hover:bg-slate-700/70 transition">Refresh</button>
+          </div>
+          <div id="gameCenterStatus" class="text-[11px] text-slate-400">Loading…</div>
+          <div class="flex flex-wrap gap-2">
+            <button id="gameCenterInstall" type="button" class="px-2 py-1 text-[10px] rounded-md bg-red-900/80 border border-red-300/30 text-white hover:bg-red-800/80 transition">Install Missing Emulators</button>
+          </div>
+          <div class="grid md:grid-cols-2 gap-2">
+            <select id="gameCenterEmulator" class="w-full rounded-lg bg-slate-900/80 border border-slate-700/70 px-3 py-2 text-xs text-slate-100"></select>
+            <select id="gameCenterRom" class="w-full rounded-lg bg-slate-900/80 border border-slate-700/70 px-3 py-2 text-xs text-slate-100"></select>
+          </div>
+          <button id="gameCenterPlay" type="button" class="px-3 py-1.5 text-xs rounded-lg bg-cyan-900/80 border border-cyan-300/30 text-white hover:bg-cyan-800/80 transition">Play Selected ROM</button>
+        </div>
         <div id="payloadsMobileList" class="space-y-2"></div>
+      </div>
+
+      <!-- Mobile system monitor -->
+      <div id="systemTab" class="mobile-system-tab hidden">
+        <div class="system-monitor-panel space-y-3">
+          <div class="system-monitor-header">
+            <div class="text-sm font-semibold text-red-400"><i class="fa-solid fa-microchip mr-2"></i>System Monitor</div>
+            <div id="mobileSystemStatus" class="text-[11px] text-slate-400">Ready</div>
+          </div>
+
+          <div class="mobile-system-grid">
+            <div class="mobile-stat-card">
+              <div class="text-[10px] text-slate-400">CPU</div>
+              <div class="mt-1 flex items-end justify-between gap-2">
+                <div id="mobSysCpuValue" class="text-lg font-bold text-slate-100">0%</div>
+                <div id="mobSysTempValue" class="text-[11px] text-slate-400">--.- C</div>
+              </div>
+              <div class="mt-2 h-2 rounded bg-slate-800 overflow-hidden">
+                <div id="mobSysCpuBar" class="h-2 bg-red-800/80" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <div class="mobile-stat-card">
+              <div class="text-[10px] text-slate-400">Memory</div>
+              <div id="mobSysMemValue" class="mt-1 text-lg font-bold text-slate-100">0%</div>
+              <div id="mobSysMemMeta" class="text-[11px] text-slate-400">0 / 0</div>
+              <div class="mt-2 h-2 rounded bg-slate-800 overflow-hidden">
+                <div id="mobSysMemBar" class="h-2 bg-cyan-500/80" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <div class="mobile-stat-card">
+              <div class="text-[10px] text-slate-400">Disk</div>
+              <div id="mobSysDiskValue" class="mt-1 text-lg font-bold text-slate-100">0%</div>
+              <div id="mobSysDiskMeta" class="text-[11px] text-slate-400">0 / 0</div>
+              <div class="mt-2 h-2 rounded bg-slate-800 overflow-hidden">
+                <div id="mobSysDiskBar" class="h-2 bg-fuchsia-500/80" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <div class="mobile-stat-card space-y-1.5">
+              <div class="text-[10px] text-slate-400">Runtime</div>
+              <div class="text-xs text-slate-300">Uptime: <span id="mobSysUptime">-</span></div>
+              <div class="text-xs text-slate-300">Load: <span id="mobSysLoad">-</span></div>
+              <div class="text-xs text-slate-300">Payload: <span id="mobSysPayload">none</span></div>
+              <div class="text-xs text-slate-300">Pentest: <span id="mobPentestStatus">stopped</span></div>
+            </div>
+          </div>
+
+          <div class="mobile-stat-card space-y-2">
+            <div class="text-[10px] text-slate-400">Kali Pentest WebUI</div>
+            <a id="mobPentestUrl" href="#" target="_blank" rel="noopener noreferrer" class="block truncate text-xs text-cyan-300">No URL</a>
+            <div class="grid grid-cols-2 gap-2">
+              <button id="mobPentestStart" type="button" class="px-3 py-1.5 rounded-lg bg-red-900/80 border border-red-300/30 text-white text-xs">Start</button>
+              <button id="mobPentestStop" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800/80 border border-slate-600/60 text-slate-200 text-xs">Stop</button>
+            </div>
+          </div>
+
+          <div class="mobile-stat-card space-y-1.5">
+            <div class="text-[10px] text-slate-400">Device</div>
+            <div class="text-xs text-slate-300">Host: <span id="mobSysHostname">-</span></div>
+            <div class="text-xs text-slate-300">Kernel: <span id="mobSysKernel">-</span></div>
+            <div class="text-xs text-slate-300">Tailscale: <span id="mobSysTailscale">-</span></div>
+          </div>
+
+          <div class="mobile-stat-card">
+            <div class="text-[10px] text-slate-400 mb-2">Network Interfaces</div>
+            <div id="mobSysInterfaces" class="text-xs text-slate-300 space-y-1.5">
+              <div class="text-slate-500">No active interfaces</div>
+            </div>
+          </div>
+
+          <button type="button" id="mobileSystemRefresh" class="w-full px-4 py-2 rounded-lg bg-red-900/80 border border-red-300/30 text-white hover:bg-red-800/80 transition text-sm font-semibold">Refresh</button>
+        </div>
       </div>
 
       <!-- Loot browser -->
@@ -766,12 +947,14 @@
           </div>
           <div class="flex items-center gap-2 mb-3">
             <button id="lootUp" type="button" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800/70 border border-slate-600/40 text-slate-200 hover:bg-slate-700/70 transition">Up</button>
+            <button id="lootUpload" type="button" class="px-3 py-1.5 text-xs rounded-lg bg-red-900/80 border border-red-300/30 text-white hover:bg-red-800/80 transition">Upload</button>
+            <input id="lootUploadInput" type="file" multiple class="hidden">
             <div id="lootPath" class="text-xs text-slate-400 truncate">/</div>
           </div>
           <div id="lootList" class="divide-y divide-slate-800/80 border border-slate-800/70 rounded-xl overflow-hidden bg-slate-950/40">
             <!-- items injected by app.js -->
           </div>
-          <div class="mt-3 text-[11px] text-slate-500">Tip: click folders to navigate, click files to preview or download.</div>
+          <div class="mt-3 text-[11px] text-slate-500">Tip: click folders to navigate, click files to preview or download. Upload adds files to the current loot folder.</div>
         </div>
       </div>
 
@@ -894,18 +1077,6 @@
     </div>
   </div>
 
-  <!-- Mobile terminal quick command dock -->
-  <div id="mobileTerminalDock" aria-label="Terminal quick controls">
-    <button class="shell-key-btn" data-shell-key="&#x03;" title="Ctrl+C">^C</button>
-    <button class="shell-key-btn" data-shell-key="&#x04;" title="Ctrl+D">^D</button>
-    <button class="shell-key-btn" data-shell-key="&#x1a;" title="Ctrl+Z">^Z</button>
-    <button class="shell-key-btn" data-shell-key="&#x0c;" title="Ctrl+L">^L</button>
-    <button class="shell-key-btn" data-shell-key="&#x1b;[A" title="Arrow Up">↑</button>
-    <button class="shell-key-btn" data-shell-key="&#x1b;[B" title="Arrow Down">↓</button>
-    <button class="shell-key-btn" data-shell-key="&#x09;" title="Tab">TAB</button>
-    <button class="shell-key-btn" data-shell-key="&#x1b;" title="Escape">ESC</button>
-  </div>
-
   <!-- Mobile bottom navigation (hidden on desktop via CSS) -->
   <nav id="mobileNav" aria-label="Mobile navigation">
     <button class="mob-nav-btn mob-nav-active" data-mobnav="device" aria-label="Device">
@@ -916,17 +1087,29 @@
       <i class="fa-solid fa-terminal"></i>
       <span>Terminal</span>
     </button>
-    <button class="mob-nav-btn" data-mobnav="system" aria-label="System">
-      <i class="fa-solid fa-microchip"></i>
-      <span>System</span>
-    </button>
     <button class="mob-nav-btn" data-mobnav="payloads" aria-label="Payloads">
       <i class="fa-solid fa-bolt"></i>
       <span>Payloads</span>
     </button>
+    <button class="mob-nav-btn" data-mobnav="pentest" aria-label="Pentest">
+      <i class="fa-solid fa-shield-halved"></i>
+      <span>Pentest</span>
+    </button>
+    <button class="mob-nav-btn" data-mobnav="loki" aria-label="Loki">
+      <i class="fa-solid fa-bolt"></i>
+      <span>Loki</span>
+    </button>
     <button class="mob-nav-btn" data-mobnav="loot" aria-label="Loot">
       <i class="fa-solid fa-vault"></i>
       <span>Loot</span>
+    </button>
+    <button class="mob-nav-btn" data-mobnav="system" aria-label="System">
+      <i class="fa-solid fa-microchip"></i>
+      <span>System</span>
+    </button>
+    <button class="mob-nav-btn" data-mobnav="settings" aria-label="Settings">
+      <i class="fa-solid fa-sliders"></i>
+      <span>Settings</span>
     </button>
   </nav>
 
@@ -939,7 +1122,7 @@
   <script src="https://cdn.jsdelivr.net/npm/xterm/lib/xterm.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit/lib/xterm-addon-fit.min.js"></script>
   <script src="./shared.js"></script>
-  <script src="./app.js"></script>
+  <script src="./app.js?v=10"></script>
   <script>
     // Stealth banner — polls stealth state and provides HTTP-based exit
     (function(){
@@ -969,7 +1152,6 @@
     })();
   </script>
   <script>
-    // iOS PWA service worker for persistence
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('./sw.js').catch(function(err){
         console.log('[PWA] Service Worker registration failed:', err);

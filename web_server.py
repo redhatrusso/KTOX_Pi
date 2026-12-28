@@ -11,6 +11,7 @@ Routes:
   /api/loot/view      -> text preview (read-only)
     /api/loot/nmap      -> normalized Nmap XML (read-only)
   /api/system/status  -> live system monitor metrics
+  /api/desktop/*      -> optional Kali Linux noVNC desktop controls
   /api/settings/discord_webhook -> get/save Discord webhook
   /api/auth/*         -> bootstrap/login/session endpoints
 
@@ -32,10 +33,13 @@ import json
 import base64
 import hmac
 import hashlib
+import http.client
 import mimetypes
 import os
+import platform
 import secrets
 import shutil
+import socket
 import subprocess
 import textwrap
 import threading
@@ -44,15 +48,20 @@ from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse, unquote
+from urllib.request import Request, urlopen
 
 from nmap_parser import parse_nmap_xml_file
+from payloads.servers import loki_manager, novnc_manager
+from ktox_pi.runtime_control import resource_saver
 
 ROOT_DIR = Path(__file__).resolve().parent
 WEB_DIR = ROOT_DIR / "web"
 LOOT_DIR = ROOT_DIR / "loot"
 PAYLOADS_DIR = ROOT_DIR / "payloads"
 PAYLOAD_STATE_PATH = Path("/dev/shm/ktox_payload_state.json")
+FRAME_PATH = Path(os.environ.get("KTOX_FRAME_PATH") or os.environ.get("RJ_FRAME_PATH", "/dev/shm/ktox_last.jpg"))
 DISCORD_WEBHOOK_PATH = ROOT_DIR / "discord_webhook.txt"
 TOKEN_FILE = Path(os.environ.get("RJ_WS_TOKEN_FILE", str(ROOT_DIR / ".webui_token")))
 AUTH_FILE = Path(os.environ.get("RJ_WEB_AUTH_FILE", "/root/KTOx/.webui_auth.json"))
@@ -62,6 +71,65 @@ SESSION_TTL_SECONDS = int(os.environ.get("RJ_WEB_SESSION_TTL", str(8 * 60 * 60))
 WS_TICKET_TTL_SECONDS = int(os.environ.get("RJ_WEB_WS_TICKET_TTL", "120"))
 TAILSCALE_KEY_PATH = ROOT_DIR / ".tailscale_auth_key"
 TAILSCALE_STATUS_PATH = Path("/dev/shm/rj_tailscale_status.json")
+SDR_SERVICE_NAME = "ktox-sdr.service"
+LOKI_PROXY_HOST = os.environ.get("KTOX_LOKI_PROXY_HOST", "127.0.0.1")
+LOKI_PROXY_PORT = int(os.environ.get("LOKI_PORT", "8000"))
+LOKI_PROXY_PREFIXES = (
+    "/api/stats",
+    "/api/vulnerabilities",
+    "/api/host_loot_summary/",
+    "/api/theme",
+    "/api/themes",
+    "/api/theme_font",
+    "/api/v1/",
+    "/api/export_host/",
+    "/events",
+    "/load_config",
+    "/restore_default_config",
+    "/get_web_delay",
+    "/scan_wifi",
+    "/network_data",
+    "/netkb_data",
+    "/netkb_data_json",
+    "/get_networks",
+    "/screen.png",
+    "/favicon.ico",
+    "/manifest.json",
+    "/apple-touch-icon",
+    "/get_logs",
+    "/list_credentials",
+    "/download_credentials",
+    "/list_files",
+    "/download_file",
+    "/download_backup",
+    "/list_logs",
+    "/download_log",
+    "/save_config",
+    "/connect_wifi",
+    "/disconnect_wifi",
+    "/clear_files",
+    "/clear_files_light",
+    "/initialize_csv",
+    "/reboot",
+    "/shutdown",
+    "/restart_loki_service",
+    "/backup",
+    "/restore",
+    "/stop_orchestrator",
+    "/start_orchestrator",
+    "/execute_manual_attack",
+    "/clear_hosts",
+    "/clear_scan_logs",
+    "/clear_stats",
+    "/clear_stolen_files",
+    "/clear_credentials",
+    "/clear_all",
+    "/stop_manual_attack",
+    "/mark_action_start",
+    "/add_manual_target",
+    "/api/terminal",
+    "/api/update_kev",
+)
 
 
 # ── Payload compatibility converter helpers ──────────────────────────────────
@@ -197,12 +265,8 @@ def _load_or_create_auth_secret() -> str:
 
 HOST = os.environ.get("RJ_WEB_HOST", "0.0.0.0")
 PORT = int(os.environ.get("RJ_WEB_PORT", "8080"))
+TOKEN = _load_shared_token()
 AUTH_SECRET = _load_or_create_auth_secret()
-
-
-def _get_token() -> str | None:
-    """Get current token (dynamically loaded to allow updates without restart)."""
-    return _load_shared_token()
 
 # WebUI only listens on these interfaces — wlan1+ are for attacks/monitor mode
 WEBUI_INTERFACES = ["eth0", "wlan0", "tailscale0"]
@@ -826,8 +890,7 @@ def _auth_context(handler: SimpleHTTPRequestHandler, query: dict) -> dict | None
         return {"method": "session", "user": str(sess.get("usr")), "claims": sess}
     bearer = _bearer_token_from_request(handler, query)
     # Check shared static token first
-    current_token = _get_token()
-    if current_token and bearer and hmac.compare_digest(bearer, current_token):
+    if TOKEN and bearer and hmac.compare_digest(bearer, TOKEN):
         return {"method": "token", "user": "token-admin", "claims": None}
     # Also accept a signed session token delivered as a Bearer header
     # (fallback for browsers/clients that drop the Set-Cookie header)
@@ -937,12 +1000,193 @@ def _is_text_file(path: Path) -> bool:
     return False
 
 
+def _systemctl(args: list[str], timeout: int = 8) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["systemctl", *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def _sdr_service_payload() -> dict:
+    unit_path = Path("/etc/systemd/system/ktox-sdr.service")
+    installed = unit_path.exists() or (ROOT_DIR / "scripts/ktox-sdr.service").exists()
+    active_state = "unknown"
+    enabled_state = "unknown"
+    error = ""
+
+    try:
+        active = _systemctl(["is-active", SDR_SERVICE_NAME])
+        active_state = (active.stdout or active.stderr or "unknown").strip() or "unknown"
+        if active.returncode not in (0, 3):
+            error = (active.stderr or active.stdout or "").strip()
+    except Exception as exc:
+        error = str(exc)
+
+    try:
+        enabled = _systemctl(["is-enabled", SDR_SERVICE_NAME])
+        enabled_state = (enabled.stdout or enabled.stderr or "unknown").strip() or "unknown"
+    except Exception:
+        pass
+
+    disabled = enabled_state in {"disabled", "masked"}
+    return {
+        "ok": True,
+        "service": SDR_SERVICE_NAME,
+        "installed": installed,
+        "running": active_state == "active",
+        "active_state": active_state,
+        "enabled": enabled_state == "enabled",
+        "enabled_state": enabled_state,
+        "disabled": disabled,
+        "memory_saving": disabled or active_state != "active",
+        "url": "http://127.0.0.1:8081/",
+        "error": error,
+    }
+
+
+def _control_sdr_service(action: str) -> dict:
+    action = action.strip().lower()
+    command_map = {
+        "start": ["start", SDR_SERVICE_NAME],
+        "stop": ["stop", SDR_SERVICE_NAME],
+        "restart": ["restart", SDR_SERVICE_NAME],
+        "enable": ["enable", SDR_SERVICE_NAME],
+        "disable": ["disable", "--now", SDR_SERVICE_NAME],
+    }
+    if action in {"enable-start", "enable_start"}:
+        for step in (["enable", SDR_SERVICE_NAME], ["start", SDR_SERVICE_NAME]):
+            result = _systemctl(step, timeout=20)
+            if result.returncode != 0:
+                detail = (result.stderr or result.stdout or "").strip() or "systemctl enable/start failed"
+                raise RuntimeError(detail)
+        payload = _sdr_service_payload()
+        payload.update({
+            "ok": True,
+            "action": action,
+            "message": "SDR service enabled and started.",
+        })
+        return payload
+    if action not in command_map:
+        raise ValueError("invalid SDR control action")
+    result = _systemctl(command_map[action], timeout=20)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip() or f"systemctl {action} failed"
+        raise RuntimeError(detail)
+    payload = _sdr_service_payload()
+    payload.update({
+        "ok": True,
+        "action": action,
+        "message": "SDR service disabled and stopped to save memory." if action == "disable" else f"SDR service {action} complete.",
+    })
+    return payload
+
+
 class KTOxHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(WEB_DIR), **kwargs)
 
+    def _is_loki_proxy_path(self, path: str) -> bool:
+        return path in {"/loki", "/loki/"} or path.startswith("/loki/") or any(path == prefix or path.startswith(prefix) for prefix in LOKI_PROXY_PREFIXES)
+
+    def _loki_upstream_path(self, parsed) -> str:
+        path = parsed.path
+        if path == "/loki":
+            upstream = "/"
+        elif path.startswith("/loki/"):
+            upstream = path.removeprefix("/loki") or "/"
+        else:
+            upstream = path
+        if parsed.query:
+            upstream = f"{upstream}?{parsed.query}"
+        return upstream
+
+    def _proxy_loki_request(self, parsed, method: str = "GET") -> None:
+        body = None
+        if method in {"POST", "PUT", "PATCH"}:
+            try:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+            except Exception:
+                length = 0
+            body = self.rfile.read(length) if length > 0 else None
+
+        headers = {}
+        for key in ("Accept", "Content-Type", "User-Agent"):
+            value = self.headers.get(key)
+            if value:
+                headers[key] = value
+        headers["Host"] = f"{LOKI_PROXY_HOST}:{LOKI_PROXY_PORT}"
+
+        conn = http.client.HTTPConnection(LOKI_PROXY_HOST, LOKI_PROXY_PORT, timeout=15)
+        try:
+            conn.request(method, self._loki_upstream_path(parsed), body=body, headers=headers)
+            resp = conn.getresponse()
+            data = resp.read()
+        except Exception as exc:
+            _json_response(self, {"ok": False, "error": f"Loki proxy error: {exc}"}, status=HTTPStatus.BAD_GATEWAY)
+            return
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+        self.send_response(resp.status)
+        skipped = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "content-length"}
+        for key, value in resp.getheaders():
+            lower = key.lower()
+            if lower in skipped:
+                continue
+            if lower == "location" and value.startswith("/"):
+                value = "/loki" + value
+            self.send_header(key, value)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if data:
+            self.wfile.write(data)
+
+    def _redirect_to_sdr_suite(self):
+        forwarded_host = (self.headers.get("X-Forwarded-Host") or "").strip()
+        raw_host = forwarded_host or (self.headers.get("Host") or "").strip()
+        host = raw_host.rsplit(":", 1)[0] if ":" in raw_host and not raw_host.endswith("]") else raw_host
+        host = host.strip("[]") or "ktox.local"
+        target = f"http://{host}:8081/"
+        self.send_response(HTTPStatus.FOUND)
+        self.send_header("Location", target)
+        self.end_headers()
+
     def do_GET(self):
         parsed = urlparse(self.path)
+        if parsed.path == "/screen.png":
+            try:
+                frame = FRAME_PATH.read_bytes()
+            except FileNotFoundError:
+                _json_response(self, {"error": "screen frame unavailable"}, status=HTTPStatus.NOT_FOUND)
+                return
+            except OSError as exc:
+                _json_response(self, {"error": f"screen frame error: {exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+                return
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(frame)))
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+            self.end_headers()
+            self.wfile.write(frame)
+            return
+
+        if self._is_loki_proxy_path(parsed.path) and not parsed.path.startswith("/api/loki/"):
+            query = parse_qs(parsed.query or "")
+            if not _auth_ok(self, query):
+                _json_response(self, {"error": "unauthorized"}, status=HTTPStatus.UNAUTHORIZED)
+                return
+            self._proxy_loki_request(parsed, "GET")
+            return
+
+        if parsed.path == "/sdr-suite":
+            self._redirect_to_sdr_suite()
+            return
+
         if parsed.path == "/ide":
             self.path = "/ide.html" + (f"?{parsed.query}" if parsed.query else "")
             super().do_GET()
@@ -952,6 +1196,9 @@ class KTOxHandler(SimpleHTTPRequestHandler):
             parsed.path.startswith("/api/loot/")
             or parsed.path.startswith("/api/payloads/")
             or parsed.path.startswith("/api/system/")
+            or parsed.path.startswith("/api/desktop/")
+            or parsed.path.startswith("/api/loki/")
+            or parsed.path.startswith("/api/sdr/")
             or parsed.path.startswith("/api/settings/")
             or parsed.path.startswith("/api/auth/")
             or parsed.path.startswith("/api/stealth/")
@@ -966,10 +1213,6 @@ class KTOxHandler(SimpleHTTPRequestHandler):
 
             if not _auth_ok(self, query):
                 _json_response(self, {"error": "unauthorized"}, status=HTTPStatus.UNAUTHORIZED)
-                return
-
-            if parsed.path == "/api/system/status":
-                self._handle_system_status()
                 return
 
             if parsed.path == "/api/stealth/status":
@@ -1006,6 +1249,18 @@ class KTOxHandler(SimpleHTTPRequestHandler):
             if parsed.path == "/api/loot/nmap":
                 self._handle_loot_nmap(query)
                 return
+            if parsed.path == "/api/system/status":
+                self._handle_system_status()
+                return
+            if parsed.path == "/api/desktop/status":
+                self._handle_desktop_status()
+                return
+            if parsed.path == "/api/loki/status":
+                self._handle_loki_status()
+                return
+            if parsed.path == "/api/sdr/status":
+                self._handle_sdr_status()
+                return
             if parsed.path == "/api/settings/discord_webhook":
                 self._handle_settings_webhook_get()
                 return
@@ -1020,6 +1275,14 @@ class KTOxHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+        if self._is_loki_proxy_path(parsed.path):
+            query = parse_qs(parsed.query or "")
+            if not _auth_ok(self, query):
+                _json_response(self, {"error": "unauthorized"}, status=HTTPStatus.UNAUTHORIZED)
+                return
+            self._proxy_loki_request(parsed, "POST")
+            return
+
         if parsed.path == "/api/auth/bootstrap":
             self._handle_auth_bootstrap()
             return
@@ -1066,6 +1329,45 @@ class KTOxHandler(SimpleHTTPRequestHandler):
             self._handle_system_restart_ui()
             return
 
+        if parsed.path == "/api/system/resource-saver":
+            query = parse_qs(parsed.query or "")
+            if not _auth_ok(self, query):
+                _json_response(self, {"error": "unauthorized"}, status=HTTPStatus.UNAUTHORIZED)
+                return
+            self._handle_system_resource_saver()
+            return
+
+        if parsed.path in ("/api/desktop/start", "/api/desktop/stop", "/api/desktop/install-deps"):
+            query = parse_qs(parsed.query or "")
+            if not _auth_ok(self, query):
+                _json_response(self, {"error": "unauthorized"}, status=HTTPStatus.UNAUTHORIZED)
+                return
+            if parsed.path == "/api/desktop/start":
+                self._handle_desktop_start()
+                return
+            if parsed.path == "/api/desktop/stop":
+                self._handle_desktop_stop()
+                return
+            self._handle_desktop_install_deps()
+            return
+
+        if parsed.path in ("/api/loki/start", "/api/loki/stop", "/api/loki/restart"):
+            query = parse_qs(parsed.query or "")
+            if not _auth_ok(self, query):
+                _json_response(self, {"error": "unauthorized"}, status=HTTPStatus.UNAUTHORIZED)
+                return
+            action = parsed.path.rsplit("/", 1)[-1]
+            self._handle_loki_control(action)
+            return
+
+        if parsed.path == "/api/sdr/control":
+            query = parse_qs(parsed.query or "")
+            if not _auth_ok(self, query):
+                _json_response(self, {"error": "unauthorized"}, status=HTTPStatus.UNAUTHORIZED)
+                return
+            self._handle_sdr_control()
+            return
+
         if parsed.path in ("/api/payloads/start", "/api/payloads/run"):
             query = parse_qs(parsed.query or "")
             if not _auth_ok(self, query):
@@ -1086,6 +1388,13 @@ class KTOxHandler(SimpleHTTPRequestHandler):
                 _json_response(self, {"error": "unauthorized"}, status=HTTPStatus.UNAUTHORIZED)
                 return
             self._handle_payloads_convert()
+            return
+        if parsed.path == "/api/loot/upload":
+            query = parse_qs(parsed.query or "")
+            if not _auth_ok(self, query):
+                _json_response(self, {"error": "unauthorized"}, status=HTTPStatus.UNAUTHORIZED)
+                return
+            self._handle_loot_upload(query)
             return
         _json_response(self, {"error": "not found"}, status=HTTPStatus.NOT_FOUND)
 
@@ -1176,25 +1485,26 @@ class KTOxHandler(SimpleHTTPRequestHandler):
             _json_response(self, {"categories": []})
             return
 
-        for root, dirs, files in os.walk(PAYLOADS_DIR):
-            dirs[:] = [d for d in dirs if not d.startswith(".") and d != "__pycache__"]
-            rel_dir = os.path.relpath(root, PAYLOADS_DIR)
-            category = rel_dir.split(os.sep)[0] if rel_dir != "." else "general"
-            for name in files:
-                if not name.endswith(".py") or name.startswith("_"):
+        for category_dir in sorted(PAYLOADS_DIR.iterdir(), key=lambda p: p.name.lower()):
+            if not category_dir.is_dir() or category_dir.name.startswith(".") or category_dir.name == "__pycache__":
+                continue
+            category = category_dir.name
+            for entry in sorted(category_dir.glob("*.py"), key=lambda p: p.name.lower()):
+                if entry.name.startswith("_"):
                     continue
-                rel_path = os.path.join(rel_dir, name) if rel_dir != "." else name
                 categories.setdefault(category, []).append({
-                    "name": os.path.splitext(name)[0],
-                    "path": rel_path.replace("\\", "/"),
+                    "name": entry.stem,
+                    "path": f"{category}/{entry.name}",
                 })
 
         order = [
             "reconnaissance",
             "interception",
+            "dos",
             "evil_portal",
             "exfiltration",
             "remote_access",
+            "servers",
             "general",
             "examples",
             "games",
@@ -1247,11 +1557,17 @@ class KTOxHandler(SimpleHTTPRequestHandler):
             return
 
         try:
-            request_path = Path("/dev/shm/rj_payload_request.json")
-            request_path.write_text(json.dumps({
+            request_data = json.dumps({
                 "action": "start",
                 "path": rel_path,
-            }))
+            })
+            for request_path in (
+                Path("/dev/shm/rj_payload_request.json"),
+                Path("/dev/shm/ktox_payload_request.json"),
+            ):
+                temp_path = request_path.with_suffix(request_path.suffix + ".tmp")
+                temp_path.write_text(request_data, encoding="utf-8")
+                os.replace(temp_path, request_path)
         except Exception as exc:
             _json_response(self, {"error": f"request failed: {exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
             return
@@ -1544,6 +1860,66 @@ class KTOxHandler(SimpleHTTPRequestHandler):
             "saved_path": saved_path,
         })
 
+    def _handle_loot_upload(self, query: dict) -> None:
+        # KTOX LOOT UPLOAD: authenticated raw-body upload into loot/.
+        # POST /api/loot/upload?path=<loot subdir>&name=<filename>
+        # Body is the file bytes. Locked to LOOT_DIR via _safe_loot_path,
+        # basename-only filenames, no dotfiles, no overwrite, size-capped.
+        raw_dir = unquote(query.get("path", [""])[0])
+        raw_name = unquote(query.get("name", [""])[0])
+        name = Path(raw_name).name.strip()
+        if not name or name.startswith(".") or "/" in name or chr(92) in name:
+            _json_response(self, {"error": "invalid filename"}, status=HTTPStatus.BAD_REQUEST)
+            return
+        dest_dir = _safe_loot_path(raw_dir)
+        if dest_dir is None or not dest_dir.exists() or not dest_dir.is_dir():
+            _json_response(self, {"error": "invalid loot path"}, status=HTTPStatus.BAD_REQUEST)
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        max_bytes = int(__import__("os").environ.get("RJ_LOOT_UPLOAD_MAX", str(50 * 1024 * 1024)))
+        if length <= 0:
+            _json_response(self, {"error": "empty upload"}, status=HTTPStatus.BAD_REQUEST)
+            return
+        if length > max_bytes:
+            _json_response(self, {"error": f"file too large (max {max_bytes} bytes)"}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+            return
+        target = dest_dir / name
+        try:
+            target.resolve().relative_to(LOOT_DIR.resolve())
+        except Exception:
+            _json_response(self, {"error": "invalid loot path"}, status=HTTPStatus.BAD_REQUEST)
+            return
+        if target.exists():
+            _json_response(self, {"error": "file already exists"}, status=HTTPStatus.CONFLICT)
+            return
+        tmp = dest_dir / (name + ".uploading")
+        try:
+            remaining = length
+            with tmp.open("wb") as f:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    remaining -= len(chunk)
+            if remaining != 0:
+                tmp.unlink(missing_ok=True)
+                _json_response(self, {"error": "incomplete upload"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            tmp.rename(target)
+        except Exception as exc:
+            try:
+                tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+            _json_response(self, {"error": f"upload failed: {exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+        rel = str(target.relative_to(LOOT_DIR))
+        _json_response(self, {"ok": True, "name": name, "path": rel, "size": length}, status=HTTPStatus.CREATED)
+
     def _handle_loot_download(self, query: dict) -> None:
         raw = unquote(query.get("path", [""])[0])
         target = _safe_loot_path(raw)
@@ -1648,9 +2024,117 @@ class KTOxHandler(SimpleHTTPRequestHandler):
                 "interfaces": ifaces,
                 "payload_running": payload_running,
                 "payload_path": payload_path,
+                "hostname": socket.gethostname(),
+                "kernel": platform.release(),
+                "tailscale": _tailscale_status(),
+                "desktop": self._desktop_status_payload(),
+                "loki": self._loki_status_payload(),
+                "sdr": _sdr_service_payload(),
             })
         except Exception as exc:
             _json_response(self, {"error": f"status error: {exc}"}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _desktop_status_payload(self) -> dict:
+        try:
+            return novnc_manager.status()
+        except Exception as exc:
+            return {
+                "running": False,
+                "installed": False,
+                "missing": [],
+                "ok": False,
+                "error": str(exc),
+            }
+
+    def _loki_status_payload(self) -> dict:
+        try:
+            payload = loki_manager.status()
+            payload.setdefault("ok", True)
+            return payload
+        except Exception as exc:
+            return {
+                "running": False,
+                "installed": False,
+                "ok": False,
+                "error": str(exc),
+            }
+
+    def _handle_desktop_status(self) -> None:
+        _json_response(self, self._desktop_status_payload())
+
+    def _handle_loki_status(self) -> None:
+        _json_response(self, self._loki_status_payload())
+
+    def _handle_loki_control(self, action: str) -> None:
+        try:
+            if action == "start":
+                payload = loki_manager.start_server()
+            elif action == "stop":
+                payload = loki_manager.stop_server()
+            elif action == "restart":
+                loki_manager.stop_server()
+                payload = loki_manager.start_server()
+            else:
+                _json_response(self, {"ok": False, "error": "invalid action"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            status = HTTPStatus.OK if payload.get("ok") else HTTPStatus.BAD_GATEWAY
+            _json_response(self, payload, status=status)
+        except Exception as exc:
+            _json_response(self, {"ok": False, "error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _handle_sdr_status(self) -> None:
+        _json_response(self, _sdr_service_payload())
+
+    def _handle_sdr_control(self) -> None:
+        body = _read_json(self)
+        if body is None:
+            _json_response(self, {"error": "invalid json"}, status=HTTPStatus.BAD_REQUEST)
+            return
+        action = str(body.get("action") or "").strip().lower()
+        try:
+            _json_response(self, _control_sdr_service(action))
+        except ValueError as exc:
+            _json_response(self, {"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+        except RuntimeError as exc:
+            payload = _sdr_service_payload()
+            payload.update({"ok": False, "action": action, "error": str(exc)})
+            _json_response(self, payload, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+        except Exception as exc:
+            _json_response(self, {"ok": False, "error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _handle_desktop_start(self) -> None:
+        try:
+            payload = novnc_manager.start_server()
+            status = HTTPStatus.OK if payload.get("ok") else HTTPStatus.BAD_GATEWAY
+            _json_response(self, payload, status=status)
+        except Exception as exc:
+            _json_response(self, {"ok": False, "error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _handle_desktop_stop(self) -> None:
+        try:
+            _json_response(self, novnc_manager.stop_server())
+        except Exception as exc:
+            _json_response(self, {"ok": False, "error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _handle_desktop_install_deps(self) -> None:
+        try:
+            _json_response(self, novnc_manager.install_dependencies_async())
+        except Exception as exc:
+            _json_response(self, {"ok": False, "error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _handle_loki_start(self) -> None:
+        try:
+            payload = loki_manager.start_server()
+            status = HTTPStatus.OK if payload.get("ok") else HTTPStatus.BAD_GATEWAY
+            _json_response(self, payload, status=status)
+        except Exception as exc:
+            _json_response(self, {"ok": False, "error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _handle_loki_stop(self) -> None:
+        try:
+            _json_response(self, loki_manager.stop_server())
+        except Exception as exc:
+            _json_response(self, {"ok": False, "error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def _handle_system_restart_ui(self) -> None:
         try:
@@ -1669,6 +2153,14 @@ class KTOxHandler(SimpleHTTPRequestHandler):
             _json_response(self, {"error": err}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
         except Exception as exc:
             _json_response(self, {"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _handle_system_resource_saver(self) -> None:
+        try:
+            payload = resource_saver()
+            payload["ok"] = True
+            _json_response(self, payload)
+        except Exception as exc:
+            _json_response(self, {"ok": False, "error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def _client_ip(self) -> str:
         try:
@@ -1843,7 +2335,7 @@ class KTOxHandler(SimpleHTTPRequestHandler):
 
 
 def main() -> None:
-    if _get_token():
+    if TOKEN:
         print("[WebUI] Token auth enabled")
     else:
         print("[WebUI] WARNING: Token auth disabled (set RJ_WS_TOKEN or token file)")
